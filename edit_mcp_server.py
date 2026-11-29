@@ -59,6 +59,9 @@ INBOX_DIR = os.path.expanduser("~/comfy_edit_inbox")  # сюда пользов�
 LM_FILES_DIR = os.path.expanduser("~/.lmstudio/user-files")  # вложения чата LM Studio
 WATCH_INTERVAL = 5          # период сканирования user-files, секунд
 SEEN_STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".lmstudio_seen.json")
+# hash-индекс содержимого inbox живёт В САМОМ inbox: он привязан к папке, а не к
+# копии скрипта — все инстансы (root/src, LM Studio/ZCode) работают с одним
+SHA_STATE = os.path.join(INBOX_DIR, ".sha_index.json")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 POLL_INTERVAL = 1
 CHECK_WAIT_DEFAULT = 20   # сколько check_image ждёт за один вызов, секунд
@@ -436,6 +439,74 @@ def _original_name(lm_fname):
     return None
 
 
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_hash_index():
+    """{sha256: имя файла в inbox} — ленивая сборка: на первом запуске
+    хэшируем всё, что уже есть в inbox; далее поддерживается инкрементально."""
+    try:
+        with open(SHA_STATE) as fh:
+            return json.load(fh)
+    except Exception:
+        pass
+    index = {}
+    try:
+        for f in os.listdir(INBOX_DIR):
+            p = os.path.join(INBOX_DIR, f)
+            if os.path.isfile(p):
+                try:
+                    index[_sha256(p)] = f
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    _save_hash_index(index)
+    return index
+
+
+def _save_hash_index(index):
+    try:
+        tmp = SHA_STATE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(index, fh)
+        os.replace(tmp, SHA_STATE)
+    except Exception as e:
+        print(f"[watch] hash index save error: {e}", flush=True)
+
+
+def _copy_new_attachment(f, src_path, index, hashed_names):
+    """Копирует вложение в inbox с дедупликацией по содержимому: если картинка
+    с таким sha256 уже лежит в inbox — НЕ копируем (раньше копировали по имени
+    и одна картинка размножалась сотнями копий).
+    Возвращает путь назначения или None, если дубликат."""
+    sha = _sha256(src_path)
+    if sha in index:
+        print(f"[watch] duplicate skipped: {f} == {index[sha]}", flush=True)
+        return None
+    orig = _original_name(f)
+    base = _sanitize_name(orig) if orig else _sanitize_name(f)
+    dst = os.path.join(INBOX_DIR, f"chat_{base}")
+    n = 1
+    while os.path.exists(dst):
+        root_, ext_ = os.path.splitext(f"chat_{base}")
+        dst = os.path.join(INBOX_DIR, f"{root_}_{n}{ext_}")
+        n += 1
+    import shutil
+    shutil.copy2(src_path, dst)
+    index[sha] = os.path.basename(dst)
+    hashed_names.add(os.path.basename(dst))
+    _save_hash_index(index)
+    print(f"[watch] copied {f} -> {dst}", flush=True)
+    return dst
+
+
 def _watch_user_files_loop():
     """Копирует новые картинки-вложения чата LM Studio в INBOX_DIR.
 
@@ -468,9 +539,23 @@ def _watch_user_files_loop():
 
     import fcntl
 
+    index = _load_hash_index()
+    hashed_names = set(index.values())
     while True:
         try:
             if os.path.isdir(LM_FILES_DIR):
+                # инкрементально дополняем hash-индекс: файлы, появившиеся в inbox
+                # другими путями (daemon, save_images, конвертации)
+                for f in os.listdir(INBOX_DIR):
+                    if f in hashed_names or f == ".sha_index.json":
+                        continue
+                    p = os.path.join(INBOX_DIR, f)
+                    if os.path.isfile(p):
+                        try:
+                            index[_sha256(p)] = f
+                            hashed_names.add(f)
+                        except OSError:
+                            pass
                 # атомарный claim: под файловой блокировкой перечитываем seen
                 # (могут работать несколько инстансов сервера) и добавляем новые
                 with open(SEEN_STATE, "a+") as fh:
@@ -502,17 +587,7 @@ def _watch_user_files_loop():
                     json.dump(sorted(seen), fh)
                     fcntl.flock(fh, fcntl.LOCK_UN)
                 for f, src_path in copied:
-                    orig = _original_name(f)
-                    base = _sanitize_name(orig) if orig else _sanitize_name(f)
-                    dst = os.path.join(INBOX_DIR, f"chat_{base}")
-                    n = 1
-                    while os.path.exists(dst):
-                        root_, ext_ = os.path.splitext(f"chat_{base}")
-                        dst = os.path.join(INBOX_DIR, f"{root_}_{n}{ext_}")
-                        n += 1
-                    import shutil
-                    shutil.copy2(src_path, dst)
-                    print(f"[watch] copied {f} -> {dst}", flush=True)
+                    _copy_new_attachment(f, src_path, index, hashed_names)
         except Exception as e:
             print(f"[watch] user-files scan error: {e}", flush=True)
         time.sleep(WATCH_INTERVAL)

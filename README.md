@@ -313,7 +313,8 @@ Rules:
 - If the user asks to stop/cancel a task → cancel_job(job_id); report what it returned.
 - ANY image the user mentions in the chat (attached, dropped, pasted, or generated/edited
   earlier) → IMMEDIATELY call list_images: chat attachments and job results automatically
-  land in the inbox (the former a few seconds after sending). NEVER try to save an
+  land in the inbox (the former a few seconds after sending; identical content is
+  deduplicated by sha256 — re-sending the same picture does not pile up copies). NEVER try to save an
   attachment yourself and never ask the user to save anything — just take the path from
   list_images. If the image is not in the list yet, wait a couple of seconds and call
   list_images again.

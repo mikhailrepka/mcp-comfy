@@ -3,6 +3,18 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-11-29
+
+### Added
+
+- **Watcher sha256-deduplication** (edit server): attachments re-arriving under new
+  names are no longer copied when identical content is already in the inbox
+  (previously the watcher deduplicated by NAME only — one image accumulated 518
+  copies in `~/comfy_edit_inbox`, 3.57 GB of 3.68 GB was duplicates). The content
+  hash index lives in the inbox itself (`~/.comfy_edit_inbox/.sha_index.json`) so
+  every server instance (root/src, LM Studio/ZCode) shares one dedup domain;
+  it is built lazily on first run and refreshed incrementally for files that
+  arrive via other paths (daemon downloads, save_images, conversions).
 ## 2026-11-26
 
 ### Changed

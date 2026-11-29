@@ -12,6 +12,9 @@
 import io
 import json
 import sys
+import os
+import shutil
+import tempfile
 import unittest
 import urllib.error
 from unittest import mock
@@ -128,6 +131,70 @@ class EditSeedTests(unittest.TestCase):
             {"status": "done", "path": "/x/y.png", "data": b"\x89PNG", "seed": 42})
         texts = [i.text for i in content if getattr(i, "type", None) == "text"]
         self.assertEqual(texts[0], "Edited image: /x/y.png\nSeed: 42")
+
+
+class WatcherDedupTests(unittest.TestCase):
+    """watcher: дедупликация по sha256 — повторный приход контента под новым
+    именем НЕ копируется (было: имя-based seen + 518 копий одной картинки)."""
+
+    def setUp(self):
+        from PIL import Image
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.user_file = os.path.join(self.tmp, "image_981.png")
+        Image.new("RGB", (64, 64), (10, 20, 30)).save(self.user_file)
+        # изолируем inbox и hash-индекс
+        self.inbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.inbox, True)
+        self.hashes = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.hashes, True)
+        old_inbox, old_state = edit.INBOX_DIR, edit.SHA_STATE
+        edit.INBOX_DIR = self.inbox
+        edit.SHA_STATE = os.path.join(self.hashes, ".sha_index.json")
+        self.addCleanup(setattr, edit, "INBOX_DIR", old_inbox)
+        self.addCleanup(setattr, edit, "SHA_STATE", old_state)
+        self.index = edit._load_hash_index()
+        self.hashed_names = set(self.index.values())
+
+    def test_first_arrival_copied_and_indexed(self):
+        dst = edit._copy_new_attachment("image_981.png", self.user_file,
+                                        self.index, self.hashed_names)
+        self.assertTrue(dst and os.path.isfile(dst))
+        self.assertTrue(os.path.basename(dst).startswith("chat_image_981"))
+        self.assertEqual(len(self.index), 1)
+
+    def test_same_content_new_name_skipped(self):
+        import shutil as sh
+        other = os.path.join(self.tmp, "image_981_copy.png")
+        sh.copy2(self.user_file, other)   # то же содержимое, другое имя
+        dst1 = edit._copy_new_attachment("image_981.png", self.user_file,
+                                         self.index, self.hashed_names)
+        dst2 = edit._copy_new_attachment("image_981_copy.png", other,
+                                         self.index, self.hashed_names)
+        self.assertTrue(dst1)
+        self.assertIsNone(dst2)           # дубликат не скопирован
+        self.assertEqual(len([f for f in os.listdir(self.inbox)
+                              if f.lower().endswith((".png", ".jpg"))]), 1)
+
+    def test_name_collision_suffix_preserved(self):
+        from PIL import Image
+        second = os.path.join(self.tmp, "other.png")
+        Image.new("RGB", (64, 64), (200, 100, 50)).save(second)
+        edit._copy_new_attachment("image_a.png", self.user_file,
+                                  self.index, self.hashed_names)
+        # файл с ТАКИМ ЖЕ базовым именем, но другим контентом
+        dst2 = edit._copy_new_attachment("image_a.png", second,
+                                         self.index, self.hashed_names)
+        self.assertTrue(dst2 and "_1" in os.path.basename(dst2))
+
+    def test_hash_index_built_from_existing_inbox(self):
+        from PIL import Image
+        existing = os.path.join(self.inbox, "chat_old.png")
+        Image.new("RGB", (64, 64), (5, 5, 5)).save(existing)
+        os.remove(edit.SHA_STATE)   # setUp уже сохранил пустой индекс — симулируем первый запуск
+        idx = edit._load_hash_index()
+        self.assertEqual(len(idx), 1)
+        self.assertIn("chat_old.png", set(idx.values()))
 
 
 if __name__ == "__main__":
