@@ -40,7 +40,11 @@ def put(job_id, record):
     """Сохраняет/обновляет публичную запись задачи (status, path, error, prompt_id, progress)."""
     reg = _load()
     now = time.time()
-    reg[job_id] = dict(record, updated=now)
+    # описательные поля (промт, тип) пишутся один раз при постановке — остальные
+    # put'ы несут только status/path, поэтому не даём им затереть эти поля
+    old = reg.get(job_id) or {}
+    keep = {k: old[k] for k in ("prompt", "kind") if k in old and k not in record}
+    reg[job_id] = dict(record, **keep, updated=now)
     reg = {k: v for k, v in reg.items() if now - v.get("updated", 0) < MAX_AGE}
     _save(reg)
 
@@ -49,6 +53,11 @@ def get(job_id):
     """Возвращает запись задачи (или None), независимо от того, какой сервер её создал."""
     rec = _load().get(job_id)
     return dict(rec) if rec else None
+
+
+def all_jobs():
+    """Все записи реестра (job_id -> record). Для списков задач в клиентах (чат-бот)."""
+    return _load()
 
 
 def poll(job_id, wait=20, interval=1.0):

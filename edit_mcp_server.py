@@ -807,7 +807,7 @@ async def call_tool(name, arguments):
             return _content_for_result(jobs[job_id])
         # фоновый опрос результата, ответ отдаём сразу
         threading.Thread(target=_poll_job, args=(job_id,), daemon=True).start()
-        jobstore.put(job_id, {"status": "queued", "prompt_id": jobs[job_id]["prompt_id"]})
+        jobstore.put(job_id, {"status": "queued", "prompt_id": jobs[job_id]["prompt_id"], "prompt": prompt})
         ref_note = f", reference={ref_path}" if ref_path else ""
         return [TextContent(
             type="text",
@@ -881,7 +881,7 @@ async def call_tool(name, arguments):
             jobs[job_id] = {"status": "error", "error": str(e)}
             return _content_for_result(jobs[job_id])
         threading.Thread(target=_poll_job, args=(job_id,), daemon=True).start()
-        jobstore.put(job_id, {"status": "queued", "prompt_id": jobs[job_id]["prompt_id"]})
+        jobstore.put(job_id, {"status": "queued", "prompt_id": jobs[job_id]["prompt_id"], "prompt": prompt})
         return [TextContent(
             type="text",
             text=f"Task accepted for background removal ({mode}). job_id={job_id} "

@@ -432,7 +432,8 @@ async def call_tool(name, arguments):
             return _content_for_result(jobs[job_id])
         # фоновый опрос результата, ответ отдаём сразу
         threading.Thread(target=_poll_job, args=(job_id,), daemon=True).start()
-        jobstore.put(job_id, {"status": "queued", "prompt_id": jobs[job_id]["prompt_id"]})
+        jobstore.put(job_id, {"status": "queued", "prompt_id": jobs[job_id]["prompt_id"],
+                "prompt": f"upscale {os.path.basename(source_path)}"})
         mode = f"longer_size={longer_size}" if longer_size else f"x{multiplier}"
         return [TextContent(
             type="text",

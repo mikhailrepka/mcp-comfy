@@ -194,7 +194,7 @@ def _run_job(prompt: str, width: int, height: int, steps: int, job_id: str,
         pid, seed = _submit(prompt, width, height, steps, seed, n)
         jobs[job_id]["prompt_id"] = pid
         jobs[job_id]["seed"] = seed
-        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed})
+        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed, "prompt": prompt})
         deadline = time.time() + CHECK_WAIT
         while time.time() < deadline:
             time.sleep(POLL_INTERVAL)

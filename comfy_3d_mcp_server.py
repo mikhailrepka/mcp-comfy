@@ -242,7 +242,8 @@ def _run_job(front, back, left, right, steps, octree_resolution, job_id, seed=No
                             threshold)
         jobs[job_id]["prompt_id"] = pid
         jobs[job_id]["seed"] = seed
-        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed})
+        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed, "kind": "3d",
+                     "prompt": f"3D from {os.path.basename(front)}"})
         deadline = time.time() + CHECK_WAIT
         while time.time() < deadline:
             time.sleep(POLL_INTERVAL)

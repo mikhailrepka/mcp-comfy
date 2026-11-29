@@ -3,6 +3,17 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-11-26
+
+### Changed
+
+- **Job registry records carry a description**: servers write `prompt` (the prompt
+  text; for upscale/3D — the source file name) and 3D jobs `kind: "3d"` at submit
+  time. `jobstore.put` preserves these two fields across later status-only writes,
+  so finished jobs keep their description. `jobstore.all_jobs()` exposes the
+  registry for clients that list jobs (e.g. showing jobs started by another
+  client). Records written before this change have no `prompt` — harmless.
+
 ## 2026-11-24
 
 ### Added
