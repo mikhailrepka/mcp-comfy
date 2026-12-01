@@ -153,16 +153,20 @@ requirements table below).
 
 The `*.json` files in this repo are **ComfyUI workflow API exports** — they are
 submitted to ComfyUI as-is. The target ComfyUI instance must therefore have the
-same models and custom nodes installed, otherwise jobs fail with execution
+same models installed, otherwise jobs fail with execution
 errors (the error text is returned by `check_image`, so a missing model is easy
 to identify).
 
 | Workflow file | Models (in ComfyUI `models/` folders) | Custom nodes |
 |---|---|---|
 | `nvidia-image-gen.json` | `z_image_turbo_bf16.safetensors` (diffusion models), `qwen_3_4b.safetensors` (text encoders), `ae.safetensors` (vae) | core nodes only |
-| `image_qwen_image_2_1_image_edit.json` | `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`, `qwen_image_2.1_vae_bf16.safetensors`, `qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors` | `SaveImageAdvanced`, `TextEncodeQwenImage21`, `QwenImage21Cache`, `ComfySwitchNode`, `BatchImagesNode`, `PrimitiveStringMultiline`, `TextGenerate`, `PreviewAny` |
-| `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | ComfyUI core nodes only (`SeedVR2Preprocess`, `SeedVR2Conditioning`, `SeedVR2PostProcessing`, `ResizeImageMaskNode`, `JoinImageWithAlpha`, `VAEEncodeTiled`, `VAEDecodeTiled` are marked `comfy-core` in the export — the ComfyUI build must ship them) |
-| `3d_hunyuan3d_multiview_to_model_turbo.json` | `hunyuan3d-dit-v2-mv-turbo_fp16.safetensors` (checkpoints) | core nodes only (`ImageOnlyCheckpointLoader`, `Hunyuan3Dv2ConditioningMultiView`, `VAEDecodeHunyuan3D`, `VoxelToMesh`, `SaveGLB`, …) |
+| `image_qwen_image_2_1_image_edit.json` | `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`, `qwen_image_2.1_vae_bf16.safetensors`, `qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors` | core nodes only (`TextEncodeQwenImage21`, `QwenImage21Cache`, `SaveImageAdvanced`, `TextGenerate`, … ship in `comfy_extras`) |
+| `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | core nodes only (the SeedVR2 nodes ship in `comfy_extras`) |
+| `3d_hunyuan3d_multiview_to_model_turbo.json` | `hunyuan3d-dit-v2-mv-turbo_fp16.safetensors` (checkpoints) | core nodes only |
+
+No custom-node packs are needed: every node of all four workflows is part of
+ComfyUI itself (verified on ComfyUI 0.46.2), so the only requirement is the
+models listed above.
 
 `remove_background` needs no extra workflow — it reuses the edit workflow with a
 fixed prompt. Known risk: the edit workflow contains a prompt-enhancer node

@@ -92,16 +92,18 @@ JPEG не поддерживает прозрачность — альфа кл�
 
 Файлы `*.json` в этом репозитории — **API-экспорты workflow ComfyUI**: они
 отправляются в ComfyUI как есть. Поэтому на целевом ComfyUI должны быть
-установлены те же модели и кастомные ноды, иначе задачи будут падать с ошибками
+установлены те же модели, иначе задачи будут падать с ошибками
 выполнения (текст ошибки возвращается через `check_image`, так что отсутствие
 модели легко диагностировать).
 
 | Файл workflow | Модели (в папках `models/` ComfyUI) | Кастомные ноды |
 |---|---|---|
 | `nvidia-image-gen.json` | `z_image_turbo_bf16.safetensors` (diffusion models), `qwen_3_4b.safetensors` (text encoders), `ae.safetensors` (vae) | только core-ноды |
-| `image_qwen_image_2_1_image_edit.json` | `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`, `qwen_image_2.1_vae_bf16.safetensors`, `qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors` | `SaveImageAdvanced`, `TextEncodeQwenImage21`, `QwenImage21Cache`, `ComfySwitchNode`, `BatchImagesNode`, `PrimitiveStringMultiline`, `TextGenerate`, `PreviewAny` |
-| `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | только core-ноды ComfyUI (`SeedVR2Preprocess`, `SeedVR2Conditioning`, `SeedVR2PostProcessing`, `ResizeImageMaskNode`, `JoinImageWithAlpha`, `VAEEncodeTiled`, `VAEDecodeTiled` помечены `comfy-core` в экспорте — сборка ComfyUI должна их содержать) |
-| `3d_hunyuan3d_multiview_to_model_turbo.json` | `hunyuan3d-dit-v2-mv-turbo_fp16.safetensors` (checkpoints) | только core-ноды (`ImageOnlyCheckpointLoader`, `Hunyuan3Dv2ConditioningMultiView`, `VAEDecodeHunyuan3D`, `VoxelToMesh`, `SaveGLB`, …) |
+| `image_qwen_image_2_1_image_edit.json` | `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`, `qwen_image_2.1_vae_bf16.safetensors`, `qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors` | только core-ноды (`TextEncodeQwenImage21`, `QwenImage21Cache`, `SaveImageAdvanced`, `TextGenerate`, … входят в `comfy_extras`) |
+| `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | только core-ноды (узлы SeedVR2 входят в `comfy_extras`) |
+| `3d_hunyuan3d_multiview_to_model_turbo.json` | `hunyuan3d-dit-v2-mv-turbo_fp16.safetensors` (checkpoints) | только core-ноды |
+
+Кастомные паки нод не нужны: все узлы всех четырёх воркфлоу — часть самого ComfyUI (проверено на ComfyUI 0.46.2), так что единственное требование — модели из таблицы выше.
 
 Для `remove_background` отдельный workflow не нужен — он использует edit-воркфлоу с фиксированным промтом. Известный риск: в edit-воркфлоу есть узел-энхансер промта (`TextGenerate`), помеченный как deprecated в свежих сборках ComfyUI; если какое-то обновление ComfyUI его уберёт, `edit_image` начнёт падать с ошибкой выполнения, пока workflow не обновят.
 

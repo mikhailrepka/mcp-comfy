@@ -18,7 +18,9 @@ are documented here. The file is written in reverse chronological order.
   two-phase protocol (25 s inline wait, 30 s per `check_image`), sections on 3D
   generation and background removal, all four workflow files with a
   server-to-workflow table, the ComfyUI requirements row for the 3D workflow
-  (SeedVR2 row corrected to core nodes per the export's node metadata), the
+  (requirements table corrected: ALL four workflows use ComfyUI core nodes only,
+  verified against the PC's ComfyUI 0.46.2 — the edit and SeedVR2 rows used to
+  list core nodes as custom), the
   current dependency list and `local.env` behaviour of the installer, and the
   per-server wait settings.
 
