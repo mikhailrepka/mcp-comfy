@@ -330,7 +330,12 @@ async def list_tools() -> list[Tool]:
             name="check_image",
             description="Check a pending image generation job and return the image when ready. "
                         "Call with the job_id returned by generate_image. Waits up to ~30 s "
-                        "per call; if still rendering, call again until the image arrives.",
+                        "per call; if still rendering, call again until the image arrives. "
+                        "While it is still rendering, tell the user the progress percentage from "
+                        "the response in ONE short line (e.g. 'Rendering 40%…'), then call again. "
+                        "When the image arrives, LOOK at it before showing it: if it has badly "
+                        "deformed faces, extra limbs or ruined details, regenerate with a new seed "
+                        "(max 2 retries), then show the best result and mention any remaining flaws.",
             inputSchema={
                 "type": "object",
                 "properties": {

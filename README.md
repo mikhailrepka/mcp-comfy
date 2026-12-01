@@ -415,6 +415,12 @@ Rules:
   image arrives, NEVER restart the job. Rendering takes 1–5 minutes (upscaling longer);
   do not ask the user between polls — just poll check_image and report the progress
   included in the response.
+- While a job is rendering, write the progress percentage in ONE short line before
+  each repeated check_image (reasoning models otherwise poll silently and the user sees
+  a pile of identical calls).
+- When the image arrives, LOOK at it before showing it (use a vision model): badly
+  deformed faces, extra limbs or details ruined by artifacts → regenerate with a new
+  seed (max 2 retries), then show the best result and mention any remaining flaws.
 - If check_image returned an error (e.g. "cannot identify image file" — a corrupt
   image) → tell the user the error text and suggest replacing the source. Do not restart
   the same job with the same files and do NOT switch to generate_image.

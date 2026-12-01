@@ -380,7 +380,9 @@ async def list_tools():
                         "and returns the finished image inline when ready, a progress status "
                         "('still rendering', with % when available), or an error description — "
                         "call again until the image arrives. The job_id comes from "
-                        "upscale_image.",
+                        "upscale_image. While it is still rendering, tell the user the progress "
+                        "percentage from the response in ONE short line (e.g. 'Upscaling 40%…'), "
+                        "then call again.",
             inputSchema={
                 "type": "object",
                 "properties": {

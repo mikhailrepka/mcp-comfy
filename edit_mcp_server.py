@@ -488,6 +488,12 @@ def _copy_new_attachment(f, src_path, index, hashed_names):
     Возвращает путь назначения или None, если дубликат."""
     sha = _sha256(src_path)
     if sha in index:
+        # дубликат: пользователь прислал картинку снова — поднимаем существующий
+        # файл наверх list_images (сортировка по mtime), иначе модель возьмёт
+        # «самый новый» = чужой файл
+        existing = os.path.join(INBOX_DIR, index[sha])
+        if os.path.isfile(existing):
+            os.utime(existing, None)
         print(f"[watch] duplicate skipped: {f} == {index[sha]}", flush=True)
         return None
     orig = _original_name(f)
@@ -718,7 +724,12 @@ async def _list_tools_impl():
             description="Check a pending image edit job. Waits up to `wait` seconds (default 20) "
                         "and returns the finished image inline when ready, or a 'still rendering' "
                         "status — call again until the image arrives. The job_id comes from "
-                        "edit_image.",
+                        "edit_image. While it is still rendering, tell the user the progress "
+                        "percentage from the response in ONE short line (e.g. 'Rendering 40%…'), "
+                        "then call again. When the image arrives, LOOK at it before showing it: if "
+                        "it has badly deformed faces, extra limbs or ruined details, edit again "
+                        "with a new seed (max 2 retries), then show the best result and mention "
+                        "any remaining flaws.",
             inputSchema={
                 "type": "object",
                 "properties": {

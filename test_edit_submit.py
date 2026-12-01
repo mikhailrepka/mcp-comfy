@@ -15,6 +15,7 @@ import sys
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -175,6 +176,19 @@ class WatcherDedupTests(unittest.TestCase):
         self.assertIsNone(dst2)           # дубликат не скопирован
         self.assertEqual(len([f for f in os.listdir(self.inbox)
                               if f.lower().endswith((".png", ".jpg"))]), 1)
+
+    def test_duplicate_lifted_to_top_by_mtime(self):
+        """Повторно присланная картинка снова становится «самой новой» в list_images."""
+        dst = edit._copy_new_attachment("image_981.png", self.user_file,
+                                        self.index, self.hashed_names)
+        other = os.path.join(self.inbox, "chat_other.png")
+        with open(other, "wb") as fh:
+            fh.write(b"another image")
+        old = time.time() - 3600
+        os.utime(dst, (old, old))
+        os.utime(other, (old + 60, old + 60))
+        edit._copy_new_attachment("image_981.png", self.user_file, self.index, self.hashed_names)
+        self.assertGreater(os.path.getmtime(dst), os.path.getmtime(other))
 
     def test_name_collision_suffix_preserved(self):
         from PIL import Image

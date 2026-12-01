@@ -13,6 +13,22 @@ are documented here. The file is written in reverse chronological order.
 
 ### Changed
 
+- **Result QC + visible progress (prompt-level).** The `check_image` descriptions on
+  all four servers and the system-prompt blocks in README / README_RU now instruct a
+  vision model to (a) write the progress percentage in one short line before each
+  repeated poll, and (b) inspect the finished image — deformed faces, extra limbs,
+  artifact-ruined details → regenerate with a new seed (max 2 retries), show the best
+  result and mention remaining flaws. The 3D `check_image` description now also
+  documents its 'still rendering' status. No server logic changed.
+
+- **Re-sent attachment lifts to the top of `list_images`.** After the sha256
+  dedup (`fad7715`) a re-sent image kept its old file, name and mtime, so the
+  model looking for the 'newest' file in `list_images` picked a different one.
+  The watcher now touches the existing file on a duplicate, making it the newest
+  again. The price: such a file shows the time of its last arrival.
+
+### Changed
+
 - **README / README_RU synced with the code.** Four servers and their full tool
   lists (3D server and `remove_background` were absent), the real timing of the
   two-phase protocol (25 s inline wait, 30 s per `check_image`), sections on 3D
