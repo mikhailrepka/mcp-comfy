@@ -3,6 +3,25 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-01
+
+### Fixed
+
+- **`fast_simplification` added to the installers/updater.** The 3D preview
+  decimation depends on it; on a fresh install it was silently missing and the
+  previews fell back to a random face subsample (speckled renders).
+
+### Changed
+
+- **README / README_RU synced with the code.** Four servers and their full tool
+  lists (3D server and `remove_background` were absent), the real timing of the
+  two-phase protocol (25 s inline wait, 30 s per `check_image`), sections on 3D
+  generation and background removal, all four workflow files with a
+  server-to-workflow table, the ComfyUI requirements row for the 3D workflow
+  (SeedVR2 row corrected to core nodes per the export's node metadata), the
+  current dependency list and `local.env` behaviour of the installer, and the
+  per-server wait settings.
+
 ## 2026-11-29
 
 ### Added

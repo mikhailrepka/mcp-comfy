@@ -1,22 +1,31 @@
 # comfy-mcp — MCP-инструменты генерации и редактирования изображений через ComfyUI
 
-Три MCP-сервера для LM Studio, работающие с локальным или удалённым ComfyUI.
-Адрес ComfyUI — **переменная установки**: `./installer/install.sh http://<хост-ComfyUI>:8188`
-(macOS/Linux) или `.\installer\install.ps1 http://<хост-ComfyUI>:8188` (Windows).
+Четыре MCP-сервера для LM Studio (и любого другого MCP-клиента), работающие с
+локальным или удалённым ComfyUI. Адрес ComfyUI — **переменная установки**:
+`./installer/install.sh http://<хост-ComfyUI>:8188` (macOS/Linux) или
+`.\installer\install.ps1 http://<хост-ComfyUI>:8188` (Windows).
 
 | Сервер | Инструменты | Назначение |
 |---|---|---|
-| `comfy-image-gen` | `generate_image`, `check_image` | генерация картинки с нуля (nvidia workflow) |
-| `comfy-image-edit` | `edit_image`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование картинки по текстовой инструкции (qwen-image-edit) + конвертация формата/качества |
+| `comfy-image-gen` | `generate_image`, `check_image`, `comfy_status`, `cancel_job`, `list_results` | генерация с нуля (Z-Image Turbo), варианты, статус PC, управление задачами |
+| `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование по текстовой инструкции (Qwen-Image edit), удаление фона, конвертация формата/качества |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | нейро-апскейл SeedVR2 |
+| `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), локально GLB → STL/OBJ/PLY, ремонт до watertight для печати |
 
-Ключевая особенность протокола: `edit_image` и `generate_image` **не ждут готовый результат** — они ставят задачу в очередь ComfyUI и сразу возвращают `job_id` («задача взята в работу»). Готовность проверяется периодическими вызовами `check_image`, который возвращает готовую картинку инлайн. Так инструмент не упирается в таймаут tool-вызова (рендеринг занимает 1–5 минут).
+Протокол: рендерящий инструмент ставит задачу в очередь ComfyUI и быстро
+отвечает — `edit_image`, `remove_background` и `upscale_image` сразу возвращают
+`job_id` («задача взята в работу»); `generate_image` и `generate_3d` ждут до
+25 с (`COMFY_FAST_WAIT`) и возвращают готовый результат, если он успел, иначе
+`job_id`. Дальше готовность проверяется вызовами `check_image` (каждый ждёт до
+30 с, `COMFY_CHECK_WAIT`), который возвращает готовую картинку инлайн. Так любой
+вызов укладывается в таймаут tool-вызова MCP-клиента (~60 с в LM Studio); сам
+рендеринг занимает 1–5 минут.
 
 English version: [README.md](README.md)
 
 ## Мониторинг: ошибки и прогресс
 
-- **Общий реестр задач.** Все три сервера дублируют статусы задач в `~/.comfy_mcp_jobs.json`. `check_image` любого сервера принимает любой `job_id` — даже если задачу создал другой сервер или сервер был перезапущен (для завершённых задач картинка дочитывается с диска). Записи старше суток вычищаются автоматически.
+- **Общий реестр задач.** Все четыре сервера дублируют статусы задач в `~/.comfy_mcp_jobs.json`. `check_image` любого сервера принимает любой `job_id` — даже если задачу создал другой сервер или сервер был перезапущен (для завершённых задач картинка дочитывается с диска). Записи старше суток вычищаются автоматически.
 - **Ошибка/отмена задачи.** Poller на каждом опросе проверяет `status.status_str` в `/history/<prompt_id>`: если задача упала (например, битая картинка в `LoadImage`) или была отменена, `check_image` сразу вернёт описание ошибки — узел, его тип и текст исключения (например, `LoadImage (node 470): cannot identify image file ...`), без ожидания таймаута.
 - **Процент готовности.** Сервер слушает WebSocket ComfyUI (`/ws`) и получает события `progress` (шаги сэмплера). Требуется пакет `websocket-client` (ставится инсталлером). Прогресс виден в ответах `check_image`, пока задача рендерится: `Progress: 10/25 steps (40%)`. Важно: ComfyUI шлёт события прогресса **только клиенту, отправившему задачу** (по `client_id`), поэтому прогресс виден только для задач, запущенных самим MCP-сервером. Пока задача стоит в очереди за чужими задачами, прогресс появится только когда дойдёт до её выполнения.
 
@@ -26,15 +35,21 @@ LM Studio складывает вложения чата в `~/.lmstudio/user-fi
 
 Папки:
 - `~/comfy_edit_inbox` (Windows: `%USERPROFILE%\comfy_edit_inbox`) — входящие картинки для редактирования/апскейла (авто + ручные), общая для edit- и upscale-серверов;
-- `~/comfy_images` (Windows: `%USERPROFILE%\comfy_images`) — сохранённые результаты генерации, редактирования и апскейла.
+- `~/comfy_images` (Windows: `%USERPROFILE%\comfy_images`) — сохранённые результаты генерации, редактирования и апскейла;
+- `~/comfy_models` (Windows: `%USERPROFILE%\comfy_models`) — 3D-модели (GLB,
+  сконвертированные STL/OBJ/PLY, починенные копии) и их превью-рендеры.
+
+Одинаковый контент дедуплицируется по sha256: повторная отправка той же
+картинки не плодит копии в inbox.
 
 ## Конвертация формата и качества
 
-`convert_image(paths, format, quality, max_width, max_height)` в `comfy-image-edit` конвертирует картинки в JPG/PNG/WEBP (качество 1–100, default 90), опционально уменьшая так, чтобы ширина ≤ `max_width` и/или высота ≤ `max_height` (пропорции сохраняются, апскейла нет — идеально для фотографий с телефона), сохраняя результат рядом с исходником (для файлов из inbox — прямо в inbox). Типовой сценарий: рендер идёт заметно быстрее с уменьшенным JPG-исходником, поэтому перед `edit_image` большие фото стоит сжать:
+`convert_image(paths, format, quality, max_width, max_height, inline)` в `comfy-image-edit` конвертирует картинки в JPG/PNG/WEBP (качество 1–100, default 90), опционально уменьшая так, чтобы ширина ≤ `max_width` и/или высота ≤ `max_height` (пропорции сохраняются, апскейла нет — идеально для фотографий с телефона), сохраняя результат рядом с исходником (для файлов из inbox — прямо в inbox).
 
-1. `list_images()` → пути;
-2. `convert_image(paths=[...], format="jpg", quality=85, max_width=1920)` → пути конвертированных файлов;
-3. `edit_image(..., source_image=<jpg-путь>)`.
+- **Без решений:** файл, уже соответствующий формату и лимитам, возвращается как `unchanged` без перекодирования (повторный JPG→JPG теряет качество); крупный файл того же формата уменьшается на месте. Поэтому вызывать его перед `edit_image` можно ВСЕГДА — рекомендуемый вызов `convert_image(paths, "jpg", 90, 4000)`.
+- Каждая строка результата содержит `WxH формат KB` — модель видит размеры файлов.
+- Сконвертированные картинки (до 4) прикладываются к ответу инлайн по умолчанию; `inline=False` — для промежуточных конвертаций.
+- Если пользователь явно просит использовать файл как есть — конвертацию пропускаем.
 
 JPEG не поддерживает прозрачность — альфа кладётся на белый фон.
 
@@ -42,10 +57,30 @@ JPEG не поддерживает прозрачность — альфа кл�
 
 `upscale_image(source_image, multiplier | longer_size, scale_method)` — нейро-апскейл SeedVR2 7B через ComfyUI. Масштаб задаётся либо `multiplier` (0.01–8, default 2), либо `longer_size` (целевая длинная сторона в пикселях, соотношение сохраняется) — второй вариант точнее для «довести до 2048px». `scale_method` (default `lanczos`) — интерполяция пред-ресайза внутри пайплайна. Результат — PNG в `~/comfy_images` (сжимать апскейл lossy-конверсией внутри workflow бессмысленно; при необходимости потом примените `convert_image`). Тот же двухфазный протокол: `job_id` → опросы `check_image`; апскейл тяжёлый — рендер может занять заметно дольше редактирования.
 
+## Удаление фона (comfy-image-edit)
+
+`remove_background(source_image, background)` изолирует основной объект на том же edit-воркфлоу с фиксированным промтом (без энхансера промта). `background`: `white` (объект на чисто-белом фоне — хорошая подготовка к `generate_3d`) или `transparent`. Важно: у qwen-пайплайна нет альфа-канала, поэтому `transparent` даёт RGB-PNG с объектом на однородном фоне, а не настоящую прозрачность. Инструмент генеративный: объект может быть слегка перерисован. Возвращает `job_id`; опрашивайте `check_image`.
+
+## 3D-генерация (comfy-image-3d)
+
+`generate_3d(front_image, back_image?, left_image?, right_image?, steps, octree_resolution, threshold, seed?)` строит GLB-меш из фотографий объекта (Hunyuan3D multiview). Это **только image-to-3D** — текстового промта нет, front-вид и есть описание. Вход работает лучше всего как один объект на однородном светлом фоне. Граф собирается под запрос: неиспользуемые узлы видов вырезаются, одного front-вида достаточно. `threshold` (default 0.6) — уровень изо-поверхности узла извлечения меша; меньшие значения (напр. 0.5) чаще дают более замкнутую поверхность.
+
+- Результаты попадают в `~/comfy_models` (Windows: `%USERPROFILE%\comfy_models`).
+- `check_image` сообщает число граней, watertight, габариты и seed, плюс три превью-рендера (`*_preview_iso/front/side.png`, только CPU).
+- `convert_3d(path, formats)` конвертирует GLB → STL/OBJ/PLY локально (trimesh, без сети). STL — только геометрия.
+- `repair_3d(path, resolution)` делает меш watertight для печати воксельным ремешингом — гарантированно замкнутая поверхность, лёгкое скругление мелких деталей, масштаб и позиция сохраняются. Сохраняет `<имя>_repaired.glb`.
+
 ## Файлы workflow
 
-Три `*.json`-файла в корне репозитория **обязательны** — каждый сервер загружает
-свой workflow при отправке задачи и посылает его в ComfyUI вместе с каждым запросом.
+Четыре `*.json`-файла в корне репозитория **обязательны** — каждый сервер загружает свой workflow при отправке задачи и посылает его в ComfyUI с каждым запросом (с подставленными промтом, seed и остальными параметрами):
+
+| Сервер | Workflow |
+|---|---|
+| `comfy-image-gen` | `nvidia-image-gen.json` |
+| `comfy-image-edit` | `image_qwen_image_2_1_image_edit.json` (`edit_image` и `remove_background`) |
+| `comfy-image-upscale` | `utility_seedvr2_7b_int8_upscale_image.json` |
+| `comfy-image-3d` | `3d_hunyuan3d_multiview_to_model_turbo.json` |
+
 Это обычные API-экспорты workflow ComfyUI, в них **нет локальных данных** (ни путей,
 ни адресов, ни информации о машине — только id узлов, параметры и имена моделей из
 таблицы ниже). Скачивать что-либо в ComfyUI для их использования не нужно — они
@@ -65,7 +100,10 @@ JPEG не поддерживает прозрачность — альфа кл�
 |---|---|---|
 | `nvidia-image-gen.json` | `z_image_turbo_bf16.safetensors` (diffusion models), `qwen_3_4b.safetensors` (text encoders), `ae.safetensors` (vae) | только core-ноды |
 | `image_qwen_image_2_1_image_edit.json` | `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`, `qwen_image_2.1_vae_bf16.safetensors`, `qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors` | `SaveImageAdvanced`, `TextEncodeQwenImage21`, `QwenImage21Cache`, `ComfySwitchNode`, `BatchImagesNode`, `PrimitiveStringMultiline`, `TextGenerate`, `PreviewAny` |
-| `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | кастомные ноды SeedVR2 (`SeedVR2Preprocess`, `SeedVR2Conditioning`, `SeedVR2PostProcessing`), `ResizeImageMaskNode`, `JoinImageWithAlpha`, `VAEEncodeTiled`, `VAEDecodeTiled` |
+| `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | только core-ноды ComfyUI (`SeedVR2Preprocess`, `SeedVR2Conditioning`, `SeedVR2PostProcessing`, `ResizeImageMaskNode`, `JoinImageWithAlpha`, `VAEEncodeTiled`, `VAEDecodeTiled` помечены `comfy-core` в экспорте — сборка ComfyUI должна их содержать) |
+| `3d_hunyuan3d_multiview_to_model_turbo.json` | `hunyuan3d-dit-v2-mv-turbo_fp16.safetensors` (checkpoints) | только core-ноды (`ImageOnlyCheckpointLoader`, `Hunyuan3Dv2ConditioningMultiView`, `VAEDecodeHunyuan3D`, `VoxelToMesh`, `SaveGLB`, …) |
+
+Для `remove_background` отдельный workflow не нужен — он использует edit-воркфлоу с фиксированным промтом. Известный риск: в edit-воркфлоу есть узел-энхансер промта (`TextGenerate`), помеченный как deprecated в свежих сборках ComfyUI; если какое-то обновление ComfyUI его уберёт, `edit_image` начнёт падать с ошибкой выполнения, пока workflow не обновят.
 
 Если используете другие модели/workflows — экспортируйте свой workflow в API-формате
 (ComfyUI: «Workflow → Export (API)») и замените соответствующий `.json`-файл.
@@ -98,11 +136,12 @@ JPEG не поддерживает прозрачность — альфа кл�
    (без аргументов возьмёт дефолтный URL; если подходящий Python не найден, скрипт
    напечатает точные команды `brew install python@3.14`).
 3. Перезапустить LM Studio (или Developer → MCP → Restart). Появятся инструменты
-   `comfy-image-gen`, `comfy-image-edit` и `comfy-image-upscale`.
+   `comfy-image-gen`, `comfy-image-edit`, `comfy-image-upscale` и `comfy-image-3d`.
 4. Вставить системный промт (ниже) в системный промт модели / project rules в LM Studio.
 
-Скрипт делает: venv + `pip install "mcp<2" websocket-client Pillow`, подстановку URL
-ComfyUI во все серверы, создание рабочих папок, регистрацию серверов в
+Скрипт делает: venv + `pip install "mcp<2" websocket-client Pillow trimesh
+fast_simplification matplotlib scikit-image"`, запись URL ComfyUI в `local.env`
+(и короткого коммита в `VERSION`), создание рабочих папок, регистрацию серверов в
 `~/.lmstudio/mcp.json` (merge с бэкапом `.bak`, старые записи
 `comfy_mcp_server`/`edit_mcp_server` заменяет на новые имена).
 
@@ -191,6 +230,11 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
     "comfy-image-upscale": {
       "command": "/path/to/comfy-mcp/.venv/bin/python",
       "args": ["/path/to/comfy-mcp/upscale_mcp_server.py"],
+      "env": {}
+    },
+    "comfy-image-3d": {
+      "command": "/path/to/comfy-mcp/.venv/bin/python",
+      "args": ["/path/to/comfy-mcp/comfy_3d_mcp_server.py"],
       "env": {}
     }
   }
@@ -311,6 +355,7 @@ comfy-mcp/
 ├── upscale_mcp_server.py            # MCP-сервер апскейла SeedVR2 (comfy-image-upscale)
 ├── jobstore.py                      # общий файловый реестр задач между серверами
 ├── changelog.md                     # значимые изменения, новые сверху
+├── .github/workflows/keychat-push.yml  # CI: уведомление Key Chat о пушибках в main
 ├── test_edit_submit.py              # unit-тесты: форма edit-графа, разбор 400, seed
 ├── test_tools.py                    # unit-тесты: comfy_status, cancel_job, list_results, seed
 ├── test_convert.py                  # unit-тесты: skip-логика convert_image, размеры
@@ -328,7 +373,9 @@ comfy-mcp/
     └── uninstall.ps1                # удаление записей из mcp.json (PowerShell)
 ```
 
-## Тонкая настройка (edit_mcp_server.py)
+## Тонкая настройка
+
+### `edit_mcp_server.py`, `upscale_mcp_server.py`
 
 | Константа | Значение по умолчанию | Смысл |
 |---|---|---|
@@ -339,6 +386,15 @@ comfy-mcp/
 | `CHECK_WAIT_DEFAULT` | `20` c | сколько `check_image` ждёт за один вызов |
 | `CHECK_WAIT_MAX` | `120` c | верхний предел `wait` для `check_image` |
 
-(то же относится к `comfy_mcp_server.py`, кроме inbox/watch-констант)
+### `comfy_mcp_server.py`, `comfy_3d_mcp_server.py`
 
-`watch`-поток живёт внутри MCP-сервера, т.е. копирование вложений работает, пока LM Studio подключена к серверу (в активной сессии — всегда). Состояние «что уже скопировано» хранится в `.lmstudio_seen.json` рядом с сервером.
+В этих двух вместо `CHECK_WAIT_DEFAULT`/`CHECK_WAIT_MAX` действуют ожидания двухфазного протокола:
+
+| Настройка | Значение по умолчанию | Смысл |
+|---|---|---|
+| `COMFY_FAST_WAIT` | `25` c | сколько `generate_image` / `generate_3d` ждут готовый результат инлайн, прежде чем вернуть `job_id` |
+| `COMFY_CHECK_WAIT` | `30` c | верхний предел одного вызова `check_image` |
+
+Обе читаются из окружения или `local.env`. Адрес ComfyUI `PC` во всех четырёх серверах резолвится одинаково: env `COMFY_PC_URL` → `local.env` рядом с сервером → встроенный дефолт.
+
+`watch`-поток живёт внутри edit-сервера, т.е. копирование вложений работает, пока клиент подключён к серверу (в активной сессии — всегда). Состояние «что уже скопировано» хранится в `.lmstudio_seen.json` рядом с сервером; индекс хэшей содержимого для дедупликации — `.sha_index.json` внутри inbox.
