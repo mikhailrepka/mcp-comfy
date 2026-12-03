@@ -498,8 +498,9 @@ async def list_tools() -> list[Tool]:
             description="Check a pending 3D job and return the GLB path when ready. "
                         "Accepts job_id from generate_3d (shared registry across servers). Returns "
                         "the finished preview images and GLB/STL paths, or a 'still rendering' "
-                        "status — in that case tell the user the progress percentage in ONE short "
-                        "line (e.g. '3D model 40%…'), then call again.",
+                        "status — never end your turn: include a one-line progress note (e.g. '3D model "
+                        "40%…') ONLY together with the next check_image call, and keep calling "
+                        "until the GLB path arrives.",
             inputSchema={
                 "type": "object",
                 "properties": {

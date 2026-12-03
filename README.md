@@ -415,9 +415,11 @@ Rules:
   image arrives, NEVER restart the job. Rendering takes 1–5 minutes (upscaling longer);
   do not ask the user between polls — just poll check_image and report the progress
   included in the response.
-- While a job is rendering, write the progress percentage in ONE short line before
-  each repeated check_image (reasoning models otherwise poll silently and the user sees
-  a pile of identical calls).
+- NEVER end your turn while a job is still rendering: a reply like "Task accepted" or
+  "Rendering 0%…" WITHOUT a new check_image call is forbidden. While a job is rendering,
+  include the progress percentage in ONE short line only TOGETHER with the next
+  check_image call (reasoning models otherwise poll silently and the user sees a pile
+  of identical calls); the turn may end only after the image has arrived and been shown.
 - When the image arrives, LOOK at it before showing it (use a vision model): badly
   deformed faces, extra limbs or details ruined by artifacts → regenerate with a new
   seed (max 2 retries), then show the best result and mention any remaining flaws.
