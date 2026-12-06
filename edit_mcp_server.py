@@ -847,11 +847,14 @@ async def _list_tools_impl():
                     },
                     "max_width": {
                         "type": "integer",
-                        "description": "Optional: downscale so width <= this (aspect preserved, never upscales). E.g. 1920 for phone photos.",
+                        "description": "Optional: downscale so width <= this (aspect preserved, never upscales).",
                     },
                     "max_height": {
                         "type": "integer",
-                        "description": "Optional: downscale so height <= this (aspect preserved, never upscales).",
+                        "description": "Optional: downscale so height <= this (aspect preserved, "
+                                   "never upscales). For phone photos pass BOTH max_width and "
+                                   "max_height (e.g. 3000/3000) — that caps the LONGER side, "
+                                   "so portrait photos are shrunk by height too.",
                     },
                 },
                 "required": ["paths"],

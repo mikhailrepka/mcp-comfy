@@ -74,7 +74,9 @@ result next to the original (inbox files stay in the inbox).
   limits is returned as `unchanged` without re-encoding (repeat JPG→JPG would
   lose quality); an oversized file of the same format is shrunk in place. So it
   is safe to ALWAYS run it before `edit_image` — the recommended call is
-  `convert_image(paths, "jpg", 90, 4000)`.
+  `convert_image(paths, "jpg", 90, 3000, 3000)` — passing BOTH max_width and
+  max_height caps the LONGER side (portrait phone photos are height-bound,
+  landscape ones width-bound).
 - Every result line reports `WxH format KB`, so the model can see file sizes.
 - Converted images (up to 4) are attached to the answer inline by default;
   pass `inline=False` for intermediate conversions.
@@ -397,9 +399,11 @@ Rules:
 - If the image still never appears in the inbox → ask the user to put it into
   ~/comfy_edit_inbox and call list_images again.
 - Before edit_image, ALWAYS run the source (and reference) through
-  convert_image(paths, "jpg", 90, 4000) and use the returned paths. It is local and
+  convert_image(paths, "jpg", 90, 3000, 3000) and use the returned paths (both
+  limits = the LONGER side is capped at 3000; covers portrait photos too). It is local and
   instant, and there is nothing to decide: files that are already compliant come back
-  "unchanged" without re-encoding, oversized ones (> ~4 MB or > 4000 px, i.e. anything
+  "unchanged" without re-encoding, oversized ones (> ~4 MB or longer side > 3000 px,
+  i.e. anything
   worth shrinking) are converted. Do not reason about file sizes — just call it.
   EXCEPTION: if the user explicitly asks to use the file as-is (no compression, no
   conversion), skip convert_image and pass the original path directly.

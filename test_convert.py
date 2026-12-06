@@ -49,6 +49,23 @@ class ConvertSkipTests(unittest.TestCase):
         self.assertEqual(path, p)           # same-ext сжимается in place
         self.assertIn("4000x2400", note)    # уменьшен до лимита
 
+    def test_jpg_portrait_long_side_capped(self):
+        """Вертикальное фото: лимит по ОБЕИМ сторонам ограничивает ВЫСОТУ
+        (раньше рекомендовался только max_width — вертикальные проскакивали)."""
+        p = _mk(os.path.join(self.tmp, "tall.jpg"), (2250, 4000))
+        res = edit._convert_images([p], "jpg", 90, 3000, 3000)
+        status, path, note = res[0]
+        self.assertEqual(status, "ok")
+        self.assertIn("1688x3000", note)    # уменьшен по высоте до 3000
+
+    def test_jpg_landscape_long_side_capped(self):
+        """Горизонтальное фото: тот же вызов ограничивает ШИРИНУ."""
+        p = _mk(os.path.join(self.tmp, "wide.jpg"), (4000, 3000))
+        res = edit._convert_images([p], "jpg", 90, 3000, 3000)
+        status, path, note = res[0]
+        self.assertEqual(status, "ok")
+        self.assertIn("3000x2250", note)
+
     def test_png_to_jpg_converts_even_small(self):
         p = _mk(os.path.join(self.tmp, "b.png"), (500, 500))
         res = edit._convert_images([p], "jpg", 90, 4000, None)
