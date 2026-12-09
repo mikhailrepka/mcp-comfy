@@ -11,7 +11,7 @@
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование по текстовой инструкции (Qwen-Image edit), удаление фона, конвертация формата/качества |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | нейро-апскейл SeedVR2 |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), локально GLB → STL/OBJ/PLY, ремонт до watertight для печати |
-| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный High/Low-noise), ffmpeg-склейка/конвертация — mp4 в `~/comfy_images` |
+| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный), SeedVR2 AI-апскейл, ffmpeg-склейка/конвертация — mp4 в `~/comfy_images` |
 
 Протокол: рендерящий инструмент ставит задачу в очередь ComfyUI и быстро
 отвечает — `edit_image`, `remove_background` и `upscale_image` сразу возвращают
@@ -388,7 +388,7 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
   между вызовами). Сообщи об этом и создай задачу заново — ровно один раз.
 ```
 
-## Настройка машины ComfyUI для видео (comfy-video)
+## Настройка машины ComfyUI для видео (comfy-video) — SeedVR2-модели: seedvr2_3b_fp8 (diffusion_models) + seedvr2_ema_vae_fp16 (vae), [Comfy-Org/SeedVR2](https://huggingface.co/Comfy-Org/SeedVR2)
 
 Видео-воркфлоу требует паки кастомных нод и ~19 ГБ моделей — один скрипт делает это на машине ComfyUI (запускать тем же python, что и ComfyUI):
 

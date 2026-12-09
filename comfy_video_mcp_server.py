@@ -57,6 +57,7 @@ PC = _resolve_pc()
 _SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 WF_PART1 = os.path.join(_SRC_DIR, "video_wan22_i2v_part1.json")
 WF_PART2 = os.path.join(_SRC_DIR, "video_wan22_i2v_part2.json")
+WF_UPSCALE = os.path.join(_SRC_DIR, "video_seedvr2_upscale.json")
 
 
 def _read_local_env(env_file=None):
@@ -173,6 +174,27 @@ def _upload_image(path):
     return name
 
 
+def _upload_video(path):
+    """Заливает видео в ComfyUI input (для LoadVideo)."""
+    boundary = uuid.uuid4().hex
+    name = f"ups_{uuid.uuid4().hex[:8]}_{os.path.basename(path)}"
+    with open(path, "rb") as fh:
+        data = fh.read()
+    body = (
+        ("--%s\r\nContent-Disposition: form-data; name=\"image\"; "
+         "filename=\"%s\"\r\nContent-Type: video/mp4\r\n\r\n"
+         % (boundary, name)).encode()
+        + data
+        + ("\r\n--%s\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n"
+           "true\r\n--%s--\r\n" % (boundary, boundary)).encode()
+    )
+    req = urllib.request.Request(
+        f"{PC}/upload/image", data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    json.loads(urllib.request.urlopen(req, timeout=300).read())
+    return name
+
+
 def _submit(wf_path, patch, extra_nodes=None):
     with open(wf_path) as f:
         wf = json.load(f)
@@ -219,6 +241,33 @@ def _resolve_cache_option(suffix):
         if opt.startswith(suffix + "."):
             return opt
     raise RuntimeError(f"cache file for '{suffix}' not found in Load Cache options")
+
+
+def _fetch_output_video(pid, out_node=None):
+    """Generic: ищет файл в outputs задачи (SaveVideo/SaveImage/VHS — что угодно)."""
+    hist = _history(pid)
+    if pid not in hist:
+        return None
+    for nid, o in hist[pid].get("outputs", {}).items():
+        if not isinstance(o, dict):
+            continue
+        for key in ("gifs", "images", "videos"):
+            for g in o.get(key, []) or []:
+                # LoadVideo тоже пишет "images" (с type=input) — берём только выходы
+                if g.get("type") != "output":
+                    continue
+                if not str(g.get("filename", "")).lower().endswith((".mp4", ".webm")):
+                    continue
+                params = urllib.parse.urlencode({
+                    "filename": g["filename"], "subfolder": g["subfolder"],
+                    "type": g["type"]})
+                data = urllib.request.urlopen(f"{PC}/view?{params}", timeout=600).read()
+                os.makedirs(OUTPUT_DIR, exist_ok=True)
+                out = os.path.join(OUTPUT_DIR, g["filename"])
+                with open(out, "wb") as fh:
+                    fh.write(data)
+                return out
+    return None
 
 
 def _fetch_video(pid):
@@ -389,6 +438,32 @@ def _ws_listen_loop():
                         ws_progress[pid] = {"value": d["value"], "max": d["max"]}
         except Exception:
             time.sleep(3)
+
+
+def _run_upscale_job(video_path, multiplier, job_id):
+    try:
+        remote = _upload_video(video_path)
+        seed = random.randint(0, 2 ** 32)
+        pid = _submit(WF_UPSCALE, {
+            "1": {"file": remote},
+            # DYNAMICCOMBO_V3: суб-параметры передаются ПЛОСКО ключами через точку
+            # ("resize_type.multiplier") — иначе execute() не получает аргументы
+            "3": {"resize_type.multiplier": float(multiplier)},
+            "10": {"seed": seed},
+        })
+        jobs[job_id]["prompt_id"] = pid
+        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed,
+                              "prompt": f"upscale x{multiplier}: {video_path}",
+                              "kind": "video_upscale"})
+        _wait_phase(pid, job_id, time.time() + JOB_DEADLINE * 4)
+        path = _fetch_output_video(pid)
+        if not path:
+            raise RuntimeError("no upscaled mp4 in ComfyUI outputs")
+        jobs[job_id] = {"status": "done", "path": path, "seed": seed}
+        jobstore.put(job_id, jobs[job_id])
+    except Exception as e:
+        jobs[job_id] = {"status": "error", "error": str(e)}
+        jobstore.put(job_id, jobs[job_id])
 
 
 def _progress_note(job):
@@ -731,6 +806,32 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="upscale_video",
+            description="AI-upscales a finished video with SeedVR2 on the remote PC "
+                        "(neural detail restoration, slow: minutes per second of video). "
+                        "Returns a job_id — poll check_image until 'Video ready:'. Audio "
+                        "and fps of the source are preserved. multiplier: 2 or 4 "
+                        "(2 = recommended on this GPU). Use when the user asks to "
+                        "upscale/enhance a video; for a plain size change without AI "
+                        "use convert_video instead.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path of the local video file (mp4).",
+                    },
+                    "multiplier": {
+                        "type": "integer",
+                        "enum": [2, 4],
+                        "description": "Upscale factor. Default 2.",
+                        "default": 2,
+                    },
+                },
+                "required": ["path", "multiplier"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -867,6 +968,28 @@ async def call_tool(name: str, arguments: dict) -> list:
             return [TextContent(type="text", text=f"{path}: {note}")]
         return [TextContent(type="text",
                 text=f"Video ready: {out} {_fmt_note(out)} (source: {path})")]
+
+    if name == "upscale_video":
+        path = arguments["path"]
+        if not os.path.isfile(path):
+            return [TextContent(type="text", text=f"File not found: {path}")]
+        if not path.lower().endswith((".mp4", ".webm")):
+            return [TextContent(type="text",
+                    text="Upscale takes an mp4/webm file — run convert_video first "
+                         "if needed.")]
+        mult = int(arguments.get("multiplier", 2))
+        job_id = f"up_{random.randint(0, 10**8)}"
+        jobs[job_id] = {"status": "queued", "phase": 1}
+        threading.Thread(target=_run_upscale_job,
+                         args=(path, mult, job_id), daemon=True).start()
+        deadline = time.time() + FAST_WAIT
+        while time.time() < deadline:
+            await asyncio.sleep(POLL_INTERVAL)
+            if jobs[job_id]["status"] != "queued":
+                return _content_for_result(jobs[job_id])
+        return [TextContent(type="text",
+                text=f"Upscale is running on the remote PC (job_id={job_id}). "
+                     f"Call check_image with this job_id until 'Video ready:'.")]
 
     if name == "add_audio":
         video, audio = arguments["video"], arguments["audio"]

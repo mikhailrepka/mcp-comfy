@@ -169,7 +169,7 @@ class McpRegistrationTests(unittest.TestCase):
         tools = asyncio.run(vsrv.list_tools())
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
-                          "add_audio", "check_image"])
+                          "add_audio", "upscale_video", "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -389,6 +389,66 @@ class AddAudioTests(unittest.TestCase):
     def test_tool_listed(self):
         tools = asyncio.run(vsrv.list_tools())
         self.assertIn("add_audio", [t.name for t in tools])
+
+
+class UpscaleTests(unittest.TestCase):
+    """upscale_video: контракт инструмента и мок-прогон воркера."""
+
+    def test_tool_listed_and_schema(self):
+        tools = asyncio.run(vsrv.list_tools())
+        up = {t.name: t for t in tools}.get("upscale_video")
+        self.assertIsNotNone(up)
+        self.assertEqual(up.inputSchema["required"], ["path", "multiplier"])
+
+    def test_missing_file(self):
+        res = asyncio.run(vsrv.call_tool(
+            "upscale_video", {"path": "/no/x.mp4", "multiplier": 2}))
+        self.assertIn("not found", res[0].text)
+
+    def test_wrong_ext(self):
+        with tempfile.NamedTemporaryFile(suffix=".avi") as fh:
+            res = asyncio.run(vsrv.call_tool(
+                "upscale_video", {"path": fh.name, "multiplier": 2}))
+        self.assertIn("mp4/webm", res[0].text)
+
+    def test_worker_patches_graph(self):
+        captured = []
+        counter = {"n": 0}
+
+        def fake_urlopen(req, timeout=None):
+            url = getattr(req, "full_url", req)
+            if "/prompt" in url:
+                counter["n"] += 1
+                captured.append(json.loads(req.data.decode())["prompt"])
+                return io.BytesIO(json.dumps({"prompt_id": f"pid{counter['n']}"}).encode())
+            if "/upload/image" in url:
+                return io.BytesIO(b'{"name": "remote.mp4"}')
+            if "/view" in url:
+                return io.BytesIO(b"MP4")
+            if "/history" in url:
+                pid = url.rsplit("/", 1)[-1]
+                hist = {pid: {"status": {"status_str": "success"},
+                              "outputs": {"15": {"images": [{"filename": "SeedVR2Upscale_00001.mp4",
+                                                             "subfolder": "", "type": "output"}]}}}}
+                return io.BytesIO(json.dumps(hist).encode())
+            return io.BytesIO(b"{}")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "_upload_video", return_value="ups_x_in.mp4"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.time, "sleep"):
+            vsrv.jobs["up_t"] = {"status": "queued", "phase": 1}
+            vsrv._run_upscale_job("in.mp4", 2, "up_t")
+        job = vsrv.jobs["up_t"]
+        self.assertEqual(job["status"], "done")
+        wf = captured[0]
+        self.assertEqual(wf["1"]["inputs"]["file"].endswith("in.mp4") or
+                         "in.mp4" in wf["1"]["inputs"]["file"], True)
+        self.assertEqual(wf["3"]["inputs"]["resize_type"], "scale by multiplier")
+        self.assertEqual(wf["3"]["inputs"]["resize_type.multiplier"], 2)
+        self.assertEqual(wf["7"]["inputs"]["unet_name"],
+                         "seedvr2_3b_fp8_e4m3fn.safetensors")
+        self.assertEqual(wf["10"]["inputs"]["steps"], 1)
 
 
 class ForeignCheckTests(unittest.TestCase):

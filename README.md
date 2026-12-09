@@ -12,7 +12,7 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `check_image` | image-to-video generation (Wan 2.2 I2V, two-phase High/Low-noise), ffmpeg concat/convert — mp4 in `~/comfy_images` |
+| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase), SeedVR2 AI upscale, ffmpeg concat/convert — mp4 in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
 `edit_image`, `remove_background` and `upscale_image` immediately with a
@@ -534,6 +534,7 @@ comfy-mcp/
 ├── 3d_hunyuan3d_multiview_to_model_turbo.json  # image-to-3D workflow API (Hunyuan3D)
 ├── video_wan22_i2v_part1.json       # video workflow, phase 1 (High-noise, steps 0-2)
 ├── video_wan22_i2v_part2.json       # video workflow, phase 2 (Low-noise, steps 2-4, mp4)
+├── video_seedvr2_upscale.json       # SeedVR2 video upscale workflow (AI)
 └── installer/
     ├── install.sh                   # macOS/Linux installer (venv + LM Studio registration)
     ├── install.ps1                   # Windows installer
