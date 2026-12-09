@@ -1,0 +1,143 @@
+{
+  "2": {
+    "inputs": {
+      "add_noise": "disable",
+      "noise_seed": 0,
+      "control_after_generate": "fixed",
+      "steps": 4,
+      "cfg": 1,
+      "sampler_name": "dpmpp_sde",
+      "scheduler": "simple",
+      "start_at_step": 2,
+      "end_at_step": 10000,
+      "return_with_leftover_noise": "disable",
+      "model": ["50", 0],
+      "positive": ["10", 0],
+      "negative": ["10", 1],
+      "latent_image": ["76", 0]
+    },
+    "class_type": "KSamplerAdvanced",
+    "_meta": {"title": "KSampler Low (steps 2-4)"}
+  },
+  "4": {
+    "inputs": {"samples": ["2", 0], "vae": ["7", 0]},
+    "class_type": "VAEDecode"
+  },
+  "6": {
+    "inputs": {
+      "text": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走. talk. talking. speak. speaking. open mouth. mouth movement. opening mouth, nails, hand watch, bracelet, wrist accessory, human hands",
+      "clip": ["81", 0]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {"title": "Negative Prompt"}
+  },
+  "7": {
+    "inputs": {"vae_name": "wan_2.1_vae.safetensors"},
+    "class_type": "VAELoader"
+  },
+  "9": {
+    "inputs": {"shift": 8, "model": ["68", 0]},
+    "class_type": "ModelSamplingSD3"
+  },
+  "10": {
+    "inputs": {
+      "width": ["33", 1],
+      "height": ["33", 2],
+      "length": 81,
+      "batch_size": 1,
+      "positive": ["13", 0],
+      "negative": ["6", 0],
+      "vae": ["7", 0],
+      "start_image": ["33", 0]
+    },
+    "class_type": "WanImageToVideo"
+  },
+  "13": {
+    "inputs": {"text": "", "clip": ["81", 0]},
+    "class_type": "CLIPTextEncode",
+    "_meta": {"title": "Positive Prompt"}
+  },
+  "14": {
+    "inputs": {"image": "wan_test_start.png"},
+    "class_type": "LoadImage"
+  },
+  "22": {
+    "inputs": {"sage_attention": "auto", "allow_compile": false, "model": ["45", 0]},
+    "class_type": "PathchSageAttentionKJ"
+  },
+  "30": {
+    "inputs": {"unet_name": "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"},
+    "class_type": "UnetLoaderGGUF"
+  },
+  "33": {
+    "inputs": {
+      "width": 832,
+      "height": 480,
+      "upscale_method": "lanczos",
+      "keep_proportion": true,
+      "divisible_by": 16,
+      "crop": "disabled",
+      "image": ["14", 0]
+    },
+    "class_type": "ImageResizeKJ"
+  },
+  "45": {
+    "inputs": {
+      "PowerLoraLoaderHeaderWidget": {"type": "PowerLoraLoaderHeaderWidget"},
+      "lora_1": {
+        "on": true,
+        "lora": "Wan2.2-Lightning_I2V-A14B-4steps-lora_LOW_fp16.safetensors",
+        "strength": 1.2
+      },
+      "model": ["30", 0],
+      "clip": ["81", 0]
+    },
+    "class_type": "Power Lora Loader (rgthree)"
+  },
+  "50": {
+    "inputs": {
+      "self_structural": 1,
+      "self_temporal": 1,
+      "cross_structural": 1,
+      "cross_temporal": 1,
+      "model": ["9", 0]
+    },
+    "class_type": "UNetTemporalAttentionMultiply"
+  },
+  "59": {
+    "inputs": {
+      "frame_rate": 16,
+      "loop_count": 0,
+      "filename_prefix": "comfy_video",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": true,
+      "images": ["4", 0]
+    },
+    "class_type": "VHS_VideoCombine"
+  },
+  "68": {
+    "inputs": {
+      "nag_scale": 11,
+      "nag_alpha": 0.25,
+      "nag_tau": 2.373,
+      "input_type": "default",
+      "inplace": false,
+      "model": ["22", 0],
+      "conditioning": ["6", 0]
+    },
+    "class_type": "WanVideoNAG"
+  },
+  "76": {
+    "inputs": {"latent": "wan22_cache.latent [output]"},
+    "class_type": "Load Cache"
+  },
+  "81": {
+    "inputs": {"clip_name": "umt5-xxl-encoder-Q6_K.gguf", "type": "wan"},
+    "class_type": "CLIPLoaderGGUF"
+  }
+}

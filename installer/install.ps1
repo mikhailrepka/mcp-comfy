@@ -85,6 +85,7 @@ $Servers["comfy-image-gen"] = @{ command = $VenvPython; args = @((Join-Path $Dir
 $Servers["comfy-image-edit"] = @{ command = $VenvPython; args = @((Join-Path $Dir "edit_mcp_server.py")) }
 $Servers["comfy-image-upscale"] = @{ command = $VenvPython; args = @((Join-Path $Dir "upscale_mcp_server.py")) }
 $Servers["comfy-image-3d"] = @{ command = $VenvPython; args = @((Join-Path $Dir "comfy_3d_mcp_server.py")) }
+$Servers["comfy-video"] = @{ command = $VenvPython; args = @((Join-Path $Dir "comfy_video_mcp_server.py")) }
 
 if (Test-Path $McpPath) {
     Copy-Item $McpPath "$McpPath.bak" -Force

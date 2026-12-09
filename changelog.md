@@ -3,6 +3,24 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-09
+
+### Added
+
+- **Fifth server `comfy-video` — image-to-video via Wan 2.2 I2V.**
+  `generate_video(prompt, image, resolution, aspect, [length], [seed])` animates a
+  start frame into an mp4 in `~/comfy_images` (14B GGUF Q4_K_M, Lightning 4-step,
+  two-phase High/Low-noise with a latent cache between phases, NAG, sage attention).
+  `resolution` (480p/720p) x `aspect` (16:9/9:16/1:1) map to explicit sizes
+  (9:16 720p = 720x1280); the tool description and system prompts instruct the model
+  to ASK the user for any of them not mentioned in the request. `length` = frames at
+  16 fps, default 81, cap 121 (VRAM guard). `check_image` reports sampler progress
+  and the phase (1/2, 2/2); foreign job_ids work through the shared jobstore as on
+  the other servers. Requires custom node packs on ComfyUI (ComfyUI-GGUF, rgthree,
+  KJNodes, WAS, VideoHelperSuite) — the first non-core workflow in the repo; README
+  tables updated. Installers/updaters register the new server. Live-validated
+  end-to-end (17 frames 480p ≈ 98 s) plus 13 unit tests (`test_video.py`).
+
 ## 2026-12-01
 
 ### Fixed

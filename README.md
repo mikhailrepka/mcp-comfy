@@ -1,6 +1,6 @@
 # comfy-mcp — MCP tools for image generation and editing via ComfyUI
 
-Four MCP servers for LM Studio (and any other MCP client) that work with a
+Five MCP servers for LM Studio (and any other MCP client) that work with a
 (local or remote) ComfyUI instance. The ComfyUI address is an
 **installation variable**:
 `./installer/install.sh http://<ComfyUI-host>:8188` (macOS/Linux) or
@@ -12,10 +12,11 @@ Four MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
+| `comfy-video` | `generate_video`, `check_image` | image-to-video generation (Wan 2.2 I2V, two-phase High/Low-noise) — mp4 in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
 `edit_image`, `remove_background` and `upscale_image` immediately with a
-`job_id` ("task accepted"); `generate_image` and `generate_3d` wait up to 25 s
+`job_id` ("task accepted"); `generate_image`, `generate_3d` and `generate_video` wait up to 25 s
 (`COMFY_FAST_WAIT`) and return the finished result if it is ready, otherwise a
 `job_id`. Readiness is then checked by repeated `check_image` calls (each waits
 up to 30 s, `COMFY_CHECK_WAIT`), which return the finished image inline. This
@@ -24,7 +25,7 @@ Studio); rendering itself takes 1–5 minutes.
 
 ## Monitoring: errors and progress
 
-- **Shared job registry.** All four servers mirror job statuses into
+- **Shared job registry.** All five servers mirror job statuses into
   `~/.comfy_mcp_jobs.json`. `check_image` on any server accepts any `job_id` —
   even if another server created the job or a server was restarted (finished
   jobs are re-read from disk). Entries older than 24 h are pruned automatically.
@@ -127,9 +128,26 @@ yield a more closed surface.
   remeshing — guaranteed closed surface, slight rounding of fine detail, scale
   and position preserved. Saves `<name>_repaired.glb`.
 
+## Video generation (comfy-video)
+
+`generate_video(prompt, image, resolution, aspect, [length], [seed])` animates a
+start image with Wan 2.2 I2V (14B GGUF, Lightning 4-step, two-phase
+High/Low-noise with a latent cache between phases). `image` is an absolute path
+of the local start frame (first frame); `prompt` describes the motion and
+camera. `resolution` (480p/720p) and `aspect` (16:9/9:16/1:1) map to explicit
+sizes (e.g. 9:16 720p = 720x1280); **the model must ASK the user for any of
+these that were not mentioned in the request, not guess them**. `length` is
+frames at 16 fps, default 81 (~5 s), capped at 121 — higher values can exceed
+12 GB of VRAM on the target GPU.
+
+Videos take several minutes even at 480p, so `generate_video` always returns a
+`job_id`; poll `check_image` until it returns `Video ready: <path>` (the mp4
+lands in `~/comfy_images`). Progress reports the sampler steps and the phase
+(1/2 or 2/2).
+
 ## Workflow files
 
-The four `*.json` files in the repo root are **required** — each server loads
+The six `*.json` files in the repo root are **required** — each server loads
 its workflow at submit time and sends it to ComfyUI with every job (modified
 with the prompt, seed and other parameters):
 
@@ -139,6 +157,7 @@ with the prompt, seed and other parameters):
 | `comfy-image-edit` | `image_qwen_image_2_1_image_edit.json` (`edit_image` and `remove_background`) |
 | `comfy-image-upscale` | `utility_seedvr2_7b_int8_upscale_image.json` |
 | `comfy-image-3d` | `3d_hunyuan3d_multiview_to_model_turbo.json` |
+| `comfy-video` | `video_wan22_i2v_part1.json` + `video_wan22_i2v_part2.json` (two-phase) |
 
 
 The three `*.json` files in the repo root are **required** — each server loads
@@ -165,10 +184,12 @@ to identify).
 | `image_qwen_image_2_1_image_edit.json` | `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`, `qwen_image_2.1_vae_bf16.safetensors`, `qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors` | core nodes only (`TextEncodeQwenImage21`, `QwenImage21Cache`, `SaveImageAdvanced`, `TextGenerate`, … ship in `comfy_extras`) |
 | `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | core nodes only (the SeedVR2 nodes ship in `comfy_extras`) |
 | `3d_hunyuan3d_multiview_to_model_turbo.json` | `hunyuan3d-dit-v2-mv-turbo_fp16.safetensors` (checkpoints) | core nodes only |
+| `video_wan22_i2v_part1.json` / `part2.json` | `Wan2.2-I2V-A14B-HighNoise/LowNoise-Q4_K_M.gguf` (unet), `umt5-xxl-encoder-Q6_K.gguf` (text encoder, `type: wan`), `wan_2.1_vae.safetensors` (vae), `Wan2.2-Lightning_I2V-A14B-4steps-lora_HIGH/LOW_fp16.safetensors` (loras) | **custom node packs required**: `ComfyUI-GGUF`, `rgthree-comfy`, `ComfyUI-KJNodes`, `was-node-suite-comfyui`, `ComfyUI-VideoHelperSuite` (plus `sageattention` in the Python env for the speed patch; the server runs without it too — install the packs via ComfyUI-Manager) |
 
-No custom-node packs are needed: every node of all four workflows is part of
-ComfyUI itself (verified on ComfyUI 0.46.2), so the only requirement is the
-models listed above.
+The four image/3D workflows need no custom-node packs: every node of them is
+part of ComfyUI itself (verified on ComfyUI 0.46.2), so the only requirement
+is the models listed above. The video workflow is the exception — see its row
+in the table.
 
 `remove_background` needs no extra workflow — it reuses the edit workflow with a
 fixed prompt. Known risk: the edit workflow contains a prompt-enhancer node
@@ -210,7 +231,7 @@ Requirements: Python ≥ 3.10 (`brew install python`), LM Studio.
    (without arguments it falls back to the default URL; if no suitable Python
    is found the script prints the exact `brew install python@3.14` commands).
 3. Restart LM Studio (Developer → MCP → Restart). The `comfy-image-gen`,
-   `comfy-image-edit`, `comfy-image-upscale` and `comfy-image-3d` tools appear.
+   `comfy-image-edit`, `comfy-image-upscale`, `comfy-image-3d` and `comfy-video` tools appear.
 4. Paste the system prompt (below) into the model's System Prompt / Project
    Rules in LM Studio.
 
@@ -331,7 +352,8 @@ Client-agnostic notes:
 Paste into the model settings (System Prompt) or Project Rules:
 
 ```
-You have image tools from the comfy-image-gen, comfy-image-edit and comfy-image-upscale MCP servers:
+You have tools from the comfy-image-gen, comfy-image-edit, comfy-image-upscale,
+comfy-image-3d and comfy-video MCP servers:
 - generate_image(prompt, width, height, steps, [seed], [n]) — a new image from scratch. Optional
   seed fixes randomness (iterate on a previous result); the used seed is returned on a
   separate "Seed: N" line. Optional n (1-4) renders that many variants in ONE job (same
@@ -373,6 +395,11 @@ You have image tools from the comfy-image-gen, comfy-image-edit and comfy-image-
 - repair_3d(path, resolution) — fix a NOT-watertight mesh for 3D printing: voxel
   remeshing GUARANTEES a watertight closed surface (slight rounding of fine detail).
   Saves <name>_repaired.glb next to the original.
+- generate_video(prompt, image, resolution, aspect, [length], [seed]) — animate a start
+  image (first frame) into an mp4 in ~/comfy_images (Wan 2.2 I2V). Takes minutes; you get
+  a job_id and poll check_image. MANDATORY: if the user did not mention the aspect ratio
+  (16:9 / 9:16 / 1:1) or the quality (480p / 720p), ASK for the missing ones BEFORE
+  calling — never guess. Default length 81 frames (~5 s at 16 fps).
 - check_image(job_id) — readiness poll. Present on all servers and accepts
   ANY job_id (jobs live in a shared registry): poll via the same server you started
   the job with, but any server works if needed. It returns one of: the finished
@@ -381,6 +408,9 @@ You have image tools from the comfy-image-gen, comfy-image-edit and comfy-image-
 
 Rules:
 - "Draw/generate" → generate_image.
+- "Animate this picture / make a video" → generate_video. If the request lacks the aspect
+  ratio or the quality (480p/720p) — ask first (e.g. "9:16 720p?" for a phone-vertical
+  video). 9:16 720p = 720x1280, 16:9 720p = 1280x720.
 - The user asks for several variants/options ("give me a few to choose from") →
   generate_image with n=2..4 in ONE call instead of several separate jobs; all variants
   arrive after check_image.
@@ -441,6 +471,7 @@ comfy-mcp/
 ├── comfy_mcp_server.py              # generation MCP server (comfy-image-gen)
 ├── edit_mcp_server.py               # editing MCP server + convert_image + remove_background (comfy-image-edit)
 ├── comfy_3d_mcp_server.py           # image-to-3D MCP server, GLB→STL/OBJ (comfy-image-3d)
+├── comfy_video_mcp_server.py        # image-to-video MCP server, Wan 2.2 I2V (comfy-video)
 ├── upscale_mcp_server.py            # SeedVR2 upscale MCP server (comfy-image-upscale)
 ├── jobstore.py                      # shared cross-server job registry
 ├── changelog.md                     # notable changes, newest first
@@ -449,10 +480,13 @@ comfy-mcp/
 ├── test_tools.py                    # unit tests: comfy_status, cancel_job, list_results, seed
 ├── test_convert.py                  # unit tests: convert_image skip logic, size notes
 ├── test_3d.py                       # unit tests: 3D graph building, GLB fetch, convert, remove_background
+├── test_video.py                    # unit tests: video pipeline, size mapping, tool contract
 ├── nvidia-image-gen.json            # generation workflow API
 ├── image_qwen_image_2_1_image_edit.json  # editing workflow API
 ├── utility_seedvr2_7b_int8_upscale_image.json  # upscale workflow API
 ├── 3d_hunyuan3d_multiview_to_model_turbo.json  # image-to-3D workflow API (Hunyuan3D)
+├── video_wan22_i2v_part1.json       # video workflow, phase 1 (High-noise, steps 0-2)
+├── video_wan22_i2v_part2.json       # video workflow, phase 2 (Low-noise, steps 2-4, mp4)
 └── installer/
     ├── install.sh                   # macOS/Linux installer (venv + LM Studio registration)
     ├── install.ps1                   # Windows installer
@@ -485,7 +519,7 @@ These two use the two-phase waits instead of `CHECK_WAIT_DEFAULT`/`CHECK_WAIT_MA
 | `COMFY_CHECK_WAIT` | `30` s | upper bound for one `check_image` call |
 
 Both are read from the environment or `local.env`. The ComfyUI address `PC` is
-resolved the same way in all four servers: env `COMFY_PC_URL` → `local.env`
+resolved the same way in all five servers: env `COMFY_PC_URL` → `local.env`
 next to the server → built-in default.
 
 The watcher thread lives inside the edit server, i.e. attachment copying works

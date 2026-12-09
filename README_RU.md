@@ -1,6 +1,6 @@
 # comfy-mcp — MCP-инструменты генерации и редактирования изображений через ComfyUI
 
-Четыре MCP-сервера для LM Studio (и любого другого MCP-клиента), работающие с
+Пять MCP-серверов для LM Studio (и любого другого MCP-клиента), работающие с
 локальным или удалённым ComfyUI. Адрес ComfyUI — **переменная установки**:
 `./installer/install.sh http://<хост-ComfyUI>:8188` (macOS/Linux) или
 `.\installer\install.ps1 http://<хост-ComfyUI>:8188` (Windows).
@@ -11,6 +11,7 @@
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование по текстовой инструкции (Qwen-Image edit), удаление фона, конвертация формата/качества |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | нейро-апскейл SeedVR2 |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), локально GLB → STL/OBJ/PLY, ремонт до watertight для печати |
+| `comfy-video` | `generate_video`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный High/Low-noise) — mp4 в `~/comfy_images` |
 
 Протокол: рендерящий инструмент ставит задачу в очередь ComfyUI и быстро
 отвечает — `edit_image`, `remove_background` и `upscale_image` сразу возвращают
@@ -25,7 +26,7 @@ English version: [README.md](README.md)
 
 ## Мониторинг: ошибки и прогресс
 
-- **Общий реестр задач.** Все четыре сервера дублируют статусы задач в `~/.comfy_mcp_jobs.json`. `check_image` любого сервера принимает любой `job_id` — даже если задачу создал другой сервер или сервер был перезапущен (для завершённых задач картинка дочитывается с диска). Записи старше суток вычищаются автоматически.
+- **Общий реестр задач.** Все пять серверов дублируют статусы задач в `~/.comfy_mcp_jobs.json`. `check_image` любого сервера принимает любой `job_id` — даже если задачу создал другой сервер или сервер был перезапущен (для завершённых задач картинка дочитывается с диска). Записи старше суток вычищаются автоматически.
 - **Ошибка/отмена задачи.** Poller на каждом опросе проверяет `status.status_str` в `/history/<prompt_id>`: если задача упала (например, битая картинка в `LoadImage`) или была отменена, `check_image` сразу вернёт описание ошибки — узел, его тип и текст исключения (например, `LoadImage (node 470): cannot identify image file ...`), без ожидания таймаута.
 - **Процент готовности.** Сервер слушает WebSocket ComfyUI (`/ws`) и получает события `progress` (шаги сэмплера). Требуется пакет `websocket-client` (ставится инсталлером). Прогресс виден в ответах `check_image`, пока задача рендерится: `Progress: 10/25 steps (40%)`. Важно: ComfyUI шлёт события прогресса **только клиенту, отправившему задачу** (по `client_id`), поэтому прогресс виден только для задач, запущенных самим MCP-сервером. Пока задача стоит в очереди за чужими задачами, прогресс появится только когда дойдёт до её выполнения.
 
@@ -71,9 +72,15 @@ JPEG не поддерживает прозрачность — альфа кл�
 - `convert_3d(path, formats)` конвертирует GLB → STL/OBJ/PLY локально (trimesh, без сети). STL — только геометрия.
 - `repair_3d(path, resolution)` делает меш watertight для печати воксельным ремешингом — гарантированно замкнутая поверхность, лёгкое скругление мелких деталей, масштаб и позиция сохраняются. Сохраняет `<имя>_repaired.glb`.
 
+## Генерация видео (comfy-video)
+
+`generate_video(prompt, image, resolution, aspect, [length], [seed])` анимирует стартовую картинку с Wan 2.2 I2V (14B GGUF, Lightning 4 шага, две фазы High/Low-noise с кэшем латента между ними). `image` — абсолютный путь к локальному стартовому кадру (первый кадр); `prompt` описывает движение и камеру. `resolution` (480p/720p) и `aspect` (16:9/9:16/1:1) дают явные размеры (например, 9:16 720p = 720x1280); **модель обязана СПРОСИТЬ пользователя про неперечисленные в запросе формат или качество, а не угадывать**. `length` — кадры при 16 fps, по умолчанию 81 (~5 с), потолок 121 — больше может не влезть в 12 ГБ VRAM.
+
+Видео занимает несколько минут даже в 480p, поэтому `generate_video` всегда возвращает `job_id`; опрашивайте `check_image`, пока не придёт `Video ready: <path>` (mp4 кладётся в `~/comfy_images`). Прогресс сообщает шаги сэмплера и фазу (1/2 или 2/2).
+
 ## Файлы workflow
 
-Четыре `*.json`-файла в корне репозитория **обязательны** — каждый сервер загружает свой workflow при отправке задачи и посылает его в ComfyUI с каждым запросом (с подставленными промтом, seed и остальными параметрами):
+Шесть `*.json`-файлов в корне репозитория **обязательны** — каждый сервер загружает свой workflow при отправке задачи и посылает его в ComfyUI с каждым запросом (с подставленными промтом, seed и остальными параметрами):
 
 | Сервер | Workflow |
 |---|---|
@@ -81,6 +88,7 @@ JPEG не поддерживает прозрачность — альфа кл�
 | `comfy-image-edit` | `image_qwen_image_2_1_image_edit.json` (`edit_image` и `remove_background`) |
 | `comfy-image-upscale` | `utility_seedvr2_7b_int8_upscale_image.json` |
 | `comfy-image-3d` | `3d_hunyuan3d_multiview_to_model_turbo.json` |
+| `comfy-video` | `video_wan22_i2v_part1.json` + `video_wan22_i2v_part2.json` (две фазы) |
 
 Это обычные API-экспорты workflow ComfyUI, в них **нет локальных данных** (ни путей,
 ни адресов, ни информации о машине — только id узлов, параметры и имена моделей из
@@ -103,8 +111,9 @@ JPEG не поддерживает прозрачность — альфа кл�
 | `image_qwen_image_2_1_image_edit.json` | `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`, `qwen_image_2.1_vae_bf16.safetensors`, `qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors` | только core-ноды (`TextEncodeQwenImage21`, `QwenImage21Cache`, `SaveImageAdvanced`, `TextGenerate`, … входят в `comfy_extras`) |
 | `utility_seedvr2_7b_int8_upscale_image.json` | `seedvr2_7b_int8_convrot.safetensors`, `seedvr2_ema_vae_fp16.safetensors` | только core-ноды (узлы SeedVR2 входят в `comfy_extras`) |
 | `3d_hunyuan3d_multiview_to_model_turbo.json` | `hunyuan3d-dit-v2-mv-turbo_fp16.safetensors` (checkpoints) | только core-ноды |
+| `video_wan22_i2v_part1.json` / `part2.json` | `Wan2.2-I2V-A14B-HighNoise/LowNoise-Q4_K_M.gguf` (unet), `umt5-xxl-encoder-Q6_K.gguf` (text encoder, `type: wan`), `wan_2.1_vae.safetensors` (vae), `Wan2.2-Lightning_I2V-A14B-4steps-lora_HIGH/LOW_fp16.safetensors` (loras) | **нужны кастомные паки нод**: `ComfyUI-GGUF`, `rgthree-comfy`, `ComfyUI-KJNodes`, `was-node-suite-comfyui`, `ComfyUI-VideoHelperSuite` (плюс `sageattention` в Python-окружении для ускоряющего патча; без него сервер тоже работает) — ставятся через ComfyUI-Manager |
 
-Кастомные паки нод не нужны: все узлы всех четырёх воркфлоу — часть самого ComfyUI (проверено на ComfyUI 0.46.2), так что единственное требование — модели из таблицы выше.
+Четыре image/3D-воркфлоу не требуют кастомных паков: все их узлы — часть самого ComfyUI (проверено на ComfyUI 0.46.2), единственное требование — модели из таблицы выше. Видео-воркфлоу — исключение, см. его строку в таблице.
 
 Для `remove_background` отдельный workflow не нужен — он использует edit-воркфлоу с фиксированным промтом. Известный риск: в edit-воркфлоу есть узел-энхансер промта (`TextGenerate`), помеченный как deprecated в свежих сборках ComfyUI; если какое-то обновление ComfyUI его уберёт, `edit_image` начнёт падать с ошибкой выполнения, пока workflow не обновят.
 
@@ -257,7 +266,7 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
 Скопировать в настройках модели (System Prompt) или в Project Rules:
 
 ```
-У тебя есть инструменты для изображений от MCP-серверов comfy-image-gen, comfy-image-edit и comfy-image-upscale:
+У тебя есть инструменты от MCP-серверов comfy-image-gen, comfy-image-edit, comfy-image-upscale, comfy-image-3d и comfy-video:
 - generate_image(prompt, width, height, steps, [seed], [n]) — новая картинка с нуля. Необязательный
   seed фиксирует случайность (итерации по прошлому результату); использованный seed возвращается
   отдельной строкой "Seed: N". Необязательный n (1-4) делает столько вариантов за ОДИН job
@@ -299,6 +308,11 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
 - repair_3d(path, resolution) — починка незамкнутого меша для 3D-печати: воксельный
   ремешинг ГАРАНТИРУЕТ watertight (слегка скругляет мелкие детали). Сохраняет
   <имя>_repaired.glb рядом с исходником.
+- generate_video(prompt, image, resolution, aspect, [length], [seed]) — анимация стартовой
+  картинки (первый кадр) в mp4 в ~/comfy_images (Wan 2.2 I2V). Занимает минуты; получаешь
+  job_id и опрашиваешь check_image. ОБЯЗАТЕЛЬНО: если пользователь не назвал формат
+  (16:9 / 9:16 / 1:1) или качество (480p / 720p) — СПРОСИ недостающее ДО вызова, не угадывай.
+  Длина по умолчанию 81 кадр (~5 с при 16 fps).
 - check_image(job_id) — опрос готовности. Есть на всех серверах и принимает
   ЛЮБОЙ job_id (задачи в общем реестре): возвращай картинку по тому же вызову,
   каким делал задачу, но при необходимости можно опрашивать через любой сервер.
@@ -307,6 +321,9 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
 
 Правила:
 - «Нарисуй/сгенерируй» → generate_image.
+- «Оживи эту картинку / сделай видео» → generate_video. Если в запросе нет формата или
+  качества (480p/720p) — сначала спроси (например, «9:16 720p?» для вертикального видео
+  на телефон). 9:16 720p = 720x1280, 16:9 720p = 1280x720.
 - Пользователь просит несколько вариантов / «на выбор» → generate_image с n=2..4 ОДНИМ
   вызовом вместо нескольких отдельных задач; все варианты придут после check_image.
 - Если comfy_status ответил "PC unreachable" → PC скорее всего спит: попроси пользователя

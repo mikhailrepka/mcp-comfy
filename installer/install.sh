@@ -23,7 +23,8 @@ PC_URL="${1:-http://localhost:8188}"
 DIR="$(cd "$(dirname "$0")/.." && pwd)"   # корень проекта comfy-mcp
 cd "$DIR"
 
-for f in comfy_mcp_server.py edit_mcp_server.py upscale_mcp_server.py jobstore.py; do
+for f in comfy_mcp_server.py edit_mcp_server.py upscale_mcp_server.py jobstore.py \
+         comfy_video_mcp_server.py video_wan22_i2v_part1.json video_wan22_i2v_part2.json; do
   [ -f "$DIR/$f" ] || { echo "Не найден $DIR/$f — скрипт должен лежать в папке installer внутри репозитория comfy-mcp"; exit 1; }
 done
 
@@ -88,6 +89,10 @@ servers = {
         "command": f"{srv_dir}/.venv/bin/python",
         "args": [f"{srv_dir}/comfy_3d_mcp_server.py"],
     },
+    "comfy-video": {
+        "command": f"{srv_dir}/.venv/bin/python",
+        "args": [f"{srv_dir}/comfy_video_mcp_server.py"],
+    },
 }
 # старые имена записей (до перехода на новые) — убираем, чтобы не дублировать
 legacy = {"comfy_mcp_server", "edit_mcp_server"}
@@ -118,5 +123,6 @@ curl -s --max-time 5 "$PC_URL/system_stats" >/dev/null \
 
 echo
 echo "Готово. Перезапусти LM Studio (или Developer -> MCP -> Restart) —"
-echo "появятся инструменты comfy-image-gen, comfy-image-edit и comfy-image-upscale."
+echo "появятся инструменты comfy-image-gen, comfy-image-edit, comfy-image-upscale,"
+echo "comfy-image-3d и comfy-video."
 echo "Системный промт для модели — см. README.md в этой папке."
