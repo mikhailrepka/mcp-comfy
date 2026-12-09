@@ -376,8 +376,10 @@ Vertical video (9:16) is 720p only (720x1280); 480p is landscape-only (832x480).
 BEFORE calling this tool — do not guess. 9:16 720p = 720x1280 portrait, 16:9 720p = \
 1280x720 landscape. 720p is much slower; 480p is the safe default on this GPU.
 
-length: number of frames at 16 fps (81 ≈ 5 s). If the user did not specify a duration, \
-use the default 81; do not exceed 121 without asking."""
+length: number of GENERATED frames, ALWAYS counted at 16 fps (81 ≈ 5 s, cap 121 ≈ 7.5 s): \
+length = duration_seconds × 16. The fps parameter is PLAYBACK-ONLY (interpolation) and \
+must NOT be used in this calculation. If the requested duration exceeds ~7.5 s, use \
+length=121 (the maximum), render, and tell the user the clip came out at maximum length."""
 
 
 @app.list_tools()
@@ -415,8 +417,10 @@ async def list_tools() -> list[Tool]:
                         "type": "integer",
                         "minimum": 17,
                         "maximum": 121,
-                        "description": "Frames at 16 fps; must be divisible by 4 "
-                                       "(81 ≈ 5 s). Default 81.",
+                        "description": "GENERATED frames, always counted at 16 fps: "
+                                       "duration_seconds × 16 (81 ≈ 5 s, max 121 ≈ 7.5 s). "
+                                       "fps does NOT change this math — it is playback "
+                                       "interpolation only. Default 81.",
                         "default": 81,
                     },
                     "seed": {
@@ -429,8 +433,9 @@ async def list_tools() -> list[Tool]:
                         "enum": [16, 32],
                         "description": "Playback fps. Wan generates 16 fps natively; "
                                        "32 = RIFE x2 frame interpolation (smoother, "
-                                       "no new generative detail). Default 16. If the "
-                                       "user asks for 24-30 fps, use 32.",
+                                       "no new generative detail). Does NOT affect "
+                                       "length. Default 16. If the user asks for "
+                                       "24-30 fps, use 32.",
                         "default": 16,
                     },
                 },

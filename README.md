@@ -401,10 +401,13 @@ comfy-image-3d and comfy-video MCP servers:
   a job_id and poll check_image. MANDATORY: if the user did not mention the aspect ratio
   (16:9 / 9:16) or the quality (480p / 720p), ASK for the missing ones BEFORE
   calling. Vertical (9:16) is 720p-only (720x1280); 480p is landscape-only
-  (832x480) — off-bucket sizes produce blotchy backgrounds. Default length
-  81 frames (~5 s at 16 fps). Optional fps: 16 (native) or 32 (RIFE x2
-  interpolation, smoother) — if the user asks for 24-30 fps, use fps=32;
-  Wan cannot generate more than 16 fps natively.
+  (832x480) — off-bucket sizes produce blotchy backgrounds. Length is the number
+  of GENERATED frames, always counted at 16 fps (duration_seconds × 16, cap 121
+  ≈ 7.5 s) — the fps parameter is playback interpolation ONLY and must not be used
+  in this math; if the requested duration exceeds ~7.5 s, render length=121 (the
+  maximum) and say so. Optional fps: 16 (native) or 32 (RIFE x2 interpolation,
+  smoother) — if the user asks for 24-30 fps, use fps=32; Wan cannot generate
+  more than 16 fps natively.
 - check_image(job_id) — readiness poll. Present on all servers and accepts
   ANY job_id (jobs live in a shared registry): poll via the same server you started
   the job with, but any server works if needed. It returns one of: the finished
