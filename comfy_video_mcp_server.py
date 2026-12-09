@@ -58,6 +58,8 @@ _SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 WF_PART1 = os.path.join(_SRC_DIR, "video_wan22_i2v_part1.json")
 WF_PART2 = os.path.join(_SRC_DIR, "video_wan22_i2v_part2.json")
 WF_UPSCALE = os.path.join(_SRC_DIR, "video_seedvr2_upscale.json")
+WF_FLF2V_P1 = os.path.join(_SRC_DIR, "video_wan22_flf2v_part1.json")
+WF_FLF2V_P2 = os.path.join(_SRC_DIR, "video_wan22_flf2v_part2.json")
 
 
 def _read_local_env(env_file=None):
@@ -321,7 +323,7 @@ def _plan_segments(seconds, fps):
 
 
 def _run_video_job(image_path, prompt, width, height, length, seed, job_id,
-                   fps=16, seconds=None):
+                   fps=16, seconds=None, end_image_path=None):
     """Фоновый воркер: Part 1 -> кэш латента -> Part 2 -> mp4."""
     # seconds -> цепочка сегментов по 120 кадров (7.5 c) со склейкой;
     # одиночный клип (seconds<=7) идёт старым путём без ffmpeg
@@ -350,11 +352,19 @@ def _run_video_job(image_path, prompt, width, height, length, seed, job_id,
                 "10": {"length": seg_len},
                 "81": {},  # clip_name уже в workflow-файле; узел оставлен для явности
             }
+            wf1, wf2 = WF_PART1, WF_PART2
+            if end_image_path:
+                # FLF2V: тот же I2V-унет, но нода First<->Last + clip vision
+                # обоих кадров; width/height в ноде 10 — прямые INT
+                end_remote = _upload_image(end_image_path)
+                wf1, wf2 = WF_FLF2V_P1, WF_FLF2V_P2
+                common["16"] = {"image": end_remote}
+                common["10"] = {"length": seg_len, "width": width, "height": height}
 
             # --- Part 1: High-noise, шаги 0-2, кэш латента ---
             jobs[job_id]["phase"] = 1
             suf = f"{cache_suffix}_{seg}"
-            pid1 = _submit(WF_PART1, dict(common, **{
+            pid1 = _submit(wf1, dict(common, **{
                 "3": {"noise_seed": seed},
                 "73": {"latent_suffix": suf},
             }))
@@ -380,7 +390,7 @@ def _run_video_job(image_path, prompt, width, height, length, seed, job_id,
                 }
                 p2_out["images"] = ["91", 0]
                 p2_out["frame_rate"] = 32
-            pid2 = _submit(WF_PART2, dict(common, **{
+            pid2 = _submit(wf2, dict(common, **{
                 "76": {"latent": cache_opt},
                 "59": p2_out,
             }), extra_nodes=p2_extra)
@@ -661,6 +671,15 @@ async def list_tools() -> list[Tool]:
                                        "(chain rendering). Default 81.",
                         "default": 81,
                     },
+                    "end_image": {
+                        "type": "string",
+                        "description": "Absolute path of the LOCAL last-frame image. "
+                                       "If given, the video is generated FROM image TO "
+                                       "end_image (FLF2V): the motion is guaranteed to "
+                                       "end in this frame. Works best when both frames "
+                                       "share the same scene/subject. Same duration "
+                                       "limits as a single clip.",
+                    },
                     "seconds": {
                         "type": "integer",
                         "minimum": 2,
@@ -879,6 +898,10 @@ async def call_tool(name: str, arguments: dict) -> list:
                     text=f"Unknown resolution/aspect: {res} {asp}. "
                          f"Supported: 480p 16:9, 720p 16:9, 720p 9:16. NOTE: vertical (9:16) exists only in 720p — 480p portrait is not a native Wan bucket and produces blotchy backgrounds; if the user asks for vertical 480p, use 720p 9:16 and say why.")]
         width, height = SIZES[res][asp]
+        end_image = arguments.get("end_image")
+        if end_image is not None and not os.path.isfile(end_image):
+            return [TextContent(type="text",
+                    text=f"End image not found: {end_image}")]
         seed = arguments.get("seed")
         fps = int(arguments.get("fps", 16))
         seconds = arguments.get("seconds")
@@ -903,7 +926,7 @@ async def call_tool(name: str, arguments: dict) -> list:
         loop = asyncio.get_event_loop()
         threading.Thread(target=_run_video_job,
                          args=(image_path, prompt, width, height, length, seed, job_id,
-                               fps, seconds),
+                               fps, seconds, end_image),
                          daemon=True).start()
 
         deadline = time.time() + FAST_WAIT

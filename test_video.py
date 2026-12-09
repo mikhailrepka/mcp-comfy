@@ -246,6 +246,54 @@ class ChainTests(unittest.TestCase):
         self.assertIn("Unsupported seconds", res[0].text)
 
 
+class Flf2vTests(unittest.TestCase):
+    """end_image -> FLF2V-граф (WanFirstLastFrameToVideo) и патчи нод."""
+
+    def test_worker_flf2v_graph(self):
+        captured, fake = _captured_submit()
+        with mock.patch("urllib.request.urlopen", side_effect=fake), \
+                mock.patch.object(vsrv, "_upload_image",
+                                  side_effect=lambda p: "remote_" + os.path.basename(p)), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.time, "sleep"):
+            vsrv.jobs["vid_flf"] = {"status": "queued", "phase": 1}
+            vsrv._run_video_job(image_path="start.png", prompt="t", width=832,
+                                height=480, length=81, seed=5, job_id="vid_flf",
+                                fps=16, seconds=None, end_image_path="end.png")
+        job = vsrv.jobs["vid_flf"]
+        self.assertEqual(job["status"], "done")
+        p1, p2 = captured[0], captured[1]
+        self.assertEqual(p1["10"]["class_type"], "WanFirstLastFrameToVideo")
+        self.assertEqual(p1["16"]["inputs"]["image"], "remote_end.png")
+        self.assertEqual(p1["10"]["inputs"]["width"], 832)      # INT, не ["33",1]
+        self.assertEqual(p1["10"]["inputs"]["end_image"], ["34", 0])
+        self.assertEqual(p1["82"]["inputs"]["clip_name"], "clip_vision_h.safetensors")
+        self.assertEqual(p1["83"]["inputs"]["image"], ["33", 0])   # start
+        self.assertEqual(p1["84"]["inputs"]["image"], ["34", 0])   # end
+
+    def test_worker_i2v_without_end(self):
+        captured, fake = _captured_submit()
+        with mock.patch("urllib.request.urlopen", side_effect=fake), \
+                mock.patch.object(vsrv, "_upload_image", return_value="remote.png"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.time, "sleep"):
+            vsrv.jobs["vid_i2v"] = {"status": "queued", "phase": 1}
+            vsrv._run_video_job(image_path="start.png", prompt="t", width=832,
+                                height=480, length=81, seed=5, job_id="vid_i2v",
+                                fps=16, seconds=None, end_image_path=None)
+        p1 = captured[0]
+        self.assertEqual(p1["10"]["class_type"], "WanImageToVideo")
+        self.assertNotIn("16", p1)
+
+    def test_end_image_missing(self):
+        with tempfile.NamedTemporaryFile(suffix=".png") as fh:
+            res = asyncio.run(vsrv.call_tool(
+                "generate_video", {"prompt": "x", "image": fh.name,
+                                   "resolution": "480p", "aspect": "16:9",
+                                   "end_image": "/no/end.png"}))
+        self.assertIn("End image not found", res[0].text)
+
+
 class FpsTests(unittest.TestCase):
     """fps=32 добавляет RIFE-ноды и переключает VHS; 16 — как раньше."""
 
