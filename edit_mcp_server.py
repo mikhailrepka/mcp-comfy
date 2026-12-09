@@ -19,6 +19,7 @@ import base64
 import json
 import os
 import random
+import sys
 import threading
 import time
 import urllib.parse
@@ -494,8 +495,14 @@ def _copy_new_attachment(f, src_path, index, hashed_names):
         existing = os.path.join(INBOX_DIR, index[sha])
         if os.path.isfile(existing):
             os.utime(existing, None)
-        print(f"[watch] duplicate skipped: {f} == {index[sha]}", flush=True)
-        return None
+            print(f"[watch] duplicate skipped: {f} == {index[sha]}", flush=True)
+            return None
+        # протухшая запись индекса: файл из inbox удалён руками — выкидываем
+        # запись и копируем как новую, иначе вставка исчезает навсегда
+        # (файл уже помечен seen, повторной попытки не будет)
+        print(f"[watch] stale index entry: {index[sha]} missing, copying {f}", flush=True)
+        hashed_names.discard(index[sha])
+        del index[sha]
     orig = _original_name(f)
     base = _sanitize_name(orig) if orig else _sanitize_name(f)
     dst = os.path.join(INBOX_DIR, f"chat_{base}")
@@ -511,6 +518,57 @@ def _copy_new_attachment(f, src_path, index, hashed_names):
     _save_hash_index(index)
     print(f"[watch] copied {f} -> {dst}", flush=True)
     return dst
+
+
+def _catch_up():
+    """Ручной дозабор вложений (CLI: python edit_mcp_server.py --catch-up).
+
+    Для каждой картинки из user-files: если её sha256 реально НЕ представлен
+    в inbox — копирует через _copy_new_attachment и помечает seen. Лечит и
+    «seen без копии» (пропуски при неработавшем watcher / протухшем индексе),
+    и повторные вставки (dedup сам поднимет существующий файл по mtime)."""
+    os.makedirs(INBOX_DIR, exist_ok=True)
+    seen = set()
+    if os.path.isfile(SEEN_STATE):
+        try:
+            with open(SEEN_STATE) as fh:
+                seen = set(json.load(fh))
+        except Exception:
+            seen = set()
+    index = _load_hash_index()
+    # фактические хеши того, что реально лежит в inbox
+    present = set()
+    for f in os.listdir(INBOX_DIR):
+        p = os.path.join(INBOX_DIR, f)
+        if os.path.isfile(p) and not f.startswith("."):
+            try:
+                present.add(_sha256(p))
+            except OSError:
+                pass
+    copied = missed = 0
+    for f in sorted(os.listdir(LM_FILES_DIR)) if os.path.isdir(LM_FILES_DIR) else []:
+        if not f.lower().endswith(IMAGE_EXTS):
+            continue
+        src_path = os.path.join(LM_FILES_DIR, f)
+        if not os.path.isfile(src_path):
+            continue
+        try:
+            if _sha256(src_path) in present:
+                seen.add(f)
+                continue
+        except OSError:
+            continue
+        dst = _copy_new_attachment(f, src_path, index, set(index.values()))
+        seen.add(f)
+        if dst:
+            copied += 1
+            present.add(_sha256(dst))
+        else:
+            missed += 1
+    with open(SEEN_STATE, "w") as fh:
+        json.dump(sorted(seen), fh)
+    print(f"[catch-up] copied={copied}, duplicates={missed}, "
+          f"seen={len(seen)}, inbox hashes={len(present)}")
 
 
 def _watch_user_files_loop():
@@ -1046,4 +1104,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    if "--catch-up" in sys.argv:
+        _catch_up()
+    else:
+        asyncio.run(main())
