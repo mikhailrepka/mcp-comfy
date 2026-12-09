@@ -3,6 +3,21 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-09 (later)
+
+### Added
+
+- **`comfy-video`: optional `fps` parameter (16/32).** Wan generates 16 fps
+  natively; `fps=32` injects a native `FrameInterpolate` (RIFE x2, model
+  `rife_v4.26.safetensors` in `models/frame_interpolation` on the ComfyUI box)
+  between VAEDecode and VHS — smooth 32 fps without new generative detail.
+  Tool description and system prompts tell the model to use fps=32 when the
+  user asks for 24-30 fps. Live-verified: 720x1280, 33 frames -> 65 frames
+  @ 32 fps (~8 min). PC prerequisites: model file in
+  `models/frame_interpolation` + a one-line patch of the core
+  `nodes_frame_interpolation.py` (torch.load weights_only=False for .pth;
+  safetensors go through the standard loader).
+
 ## 2026-12-09
 
 ### Added
