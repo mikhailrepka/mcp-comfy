@@ -565,7 +565,7 @@ These two use the two-phase waits instead of `CHECK_WAIT_DEFAULT`/`CHECK_WAIT_MA
 | Setting | Default | Meaning |
 |---|---|---|
 | `COMFY_FAST_WAIT` | `25` s | how long `generate_image` / `generate_3d` wait for an inline result before returning a `job_id` |
-| `COMFY_CHECK_WAIT` | `30` s (photo servers), `150` s (`comfy-video`) | upper bound for one `check_image` call — video checks are 5× longer because renders take minutes |
+| `COMFY_CHECK_WAIT` | `30` s (photo servers), `45` s (`comfy-video`) | upper bound for one `check_image` call; must stay under the client's tool-call timeout (~60 s in LM Studio) |
 
 Both are read from the environment or `local.env`. The ComfyUI address `PC` is
 resolved the same way in all five servers: env `COMFY_PC_URL` → `local.env`

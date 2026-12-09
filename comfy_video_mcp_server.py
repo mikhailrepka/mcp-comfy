@@ -85,9 +85,10 @@ def _cfg_int(name, default):
 
 
 FAST_WAIT = _cfg_int("COMFY_FAST_WAIT", 25)          # inline-ожидание generate_video
-# ВИДЕО: проверки в 5 раз длиннее фото-серверов (рендер минут, частые вызовы
-# забивают чат одними check'ами). env COMFY_CHECK_WAIT переопределяет.
-CHECK_WAIT_INLINE = _cfg_int("COMFY_CHECK_WAIT", 150)  # один вызов check_image (сек)
+# ВИДЕО: проверки длиннее фото-серверов (рендер минут), но ЖЁСТКИЙ потолок —
+# таймаут tool-вызова клиента: LM Studio убивает вызов на ~60 с, поэтому
+# дефолт 45 с, не больше. env COMFY_CHECK_WAIT переопределяет.
+CHECK_WAIT_INLINE = _cfg_int("COMFY_CHECK_WAIT", 45)  # один вызов check_image (сек)
 POLL_INTERVAL = 2      # видео долгие — опрашивать каждую секунду незачем
 JOB_DEADLINE = 3600    # фоновый дедлайн задачи (сек), обе фазы суммарно
 
@@ -733,7 +734,7 @@ async def list_tools() -> list[Tool]:
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
-                        "to ~2.5 min per call; videos take minutes, so call check_image again "
+                        "to ~45 s per call; videos take minutes, so call check_image again "
                         "and again until the 'Video ready:' line arrives. IMPORTANT: never "
                         "end your turn while the job is still rendering — a reply like "
                         "'Task accepted' or 'Rendering 0%…' WITHOUT a new check_image call "
@@ -749,9 +750,10 @@ async def list_tools() -> list[Tool]:
                     },
                     "wait": {
                         "type": "integer",
-                        "description": "Max seconds to wait in this call. Default 150 "
-                                       "(videos render for minutes — long waits are fine).",
-                        "default": 150,
+                        "description": "Max seconds to wait in this call. KEEP IT UNDER "
+                                       "your tool-call timeout (LM Studio kills calls at "
+                                       "~60 s): use 30-45. Default 45.",
+                        "default": 45,
                     },
                 },
                 "required": ["job_id"],
