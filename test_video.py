@@ -16,7 +16,8 @@ import urllib.error
 from unittest import mock
 
 _here = os.path.dirname(os.path.abspath(__file__))
-for _p in (_here, os.path.dirname(_here)):
+# src-копия главнее root-копии (root может отставать до синхронизации)
+for _p in (os.path.dirname(_here), _here):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -60,7 +61,7 @@ def _captured_submit():
 def _run_job(**kw):
     captured, fake = _captured_submit()
     args = dict(image_path="start.png", prompt="test", width=832, height=480,
-                length=81, seed=42, job_id="vid_test")
+                length=81, seed=42, job_id="vid_test", fps=16)
     args.update(kw)
     vsrv.jobs[args["job_id"]] = {"status": "queued", "phase": 1}  # как в call_tool
     with mock.patch("urllib.request.urlopen", side_effect=fake), \
@@ -163,6 +164,36 @@ class McpRegistrationTests(unittest.TestCase):
         self.assertIn("CallToolRequest", names)
         tools = asyncio.run(vsrv.list_tools())
         self.assertEqual([t.name for t in tools], ["generate_video", "check_image"])
+
+
+class FpsTests(unittest.TestCase):
+    """fps=32 добавляет RIFE-ноды и переключает VHS; 16 — как раньше."""
+
+    def test_default_16_unchanged(self):
+        captured, job = _run_job()
+        p2 = captured[1]
+        self.assertEqual(p2["59"]["inputs"]["images"], ["4", 0])
+        self.assertEqual(p2["59"]["inputs"]["frame_rate"], 16)
+        self.assertNotIn("90", p2)
+
+    def test_fps32_injects_rife(self):
+        captured, job = _run_job(fps=32)
+        p2 = captured[1]
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(p2["90"]["inputs"]["model_name"], "rife_v4.26.safetensors")
+        self.assertEqual(p2["91"]["inputs"]["multiplier"], 2)
+        self.assertEqual(p2["91"]["inputs"]["images"], ["4", 0])
+        self.assertEqual(p2["59"]["inputs"]["images"], ["91", 0])
+        self.assertEqual(p2["59"]["inputs"]["frame_rate"], 32)
+        # part1 интерполяции не содержит
+        self.assertNotIn("90", captured[0])
+
+    def test_fps32_tool_rejects_other(self):
+        with tempfile.NamedTemporaryFile(suffix=".png") as fh:
+            res = asyncio.run(vsrv.call_tool(
+                "generate_video", {"prompt": "x", "image": fh.name,
+                                   "resolution": "480p", "aspect": "16:9", "fps": 24}))
+        self.assertIn("Unsupported fps", res[0].text)
 
 
 class ForeignCheckTests(unittest.TestCase):

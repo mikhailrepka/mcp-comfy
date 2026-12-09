@@ -169,9 +169,11 @@ def _upload_image(path):
     return name
 
 
-def _submit(wf_path, patch):
+def _submit(wf_path, patch, extra_nodes=None):
     with open(wf_path) as f:
         wf = json.load(f)
+    if extra_nodes:
+        wf.update(extra_nodes)
     for node_id, inputs in patch.items():
         wf[node_id]["inputs"].update(inputs)
     req = urllib.request.Request(
@@ -234,7 +236,7 @@ def _fetch_video(pid):
     return out
 
 
-def _run_video_job(image_path, prompt, width, height, length, seed, job_id):
+def _run_video_job(image_path, prompt, width, height, length, seed, job_id, fps=16):
     """Фоновый воркер: Part 1 -> кэш латента -> Part 2 -> mp4."""
     cache_suffix = f"wan22_{job_id}"
     try:
@@ -263,9 +265,23 @@ def _run_video_job(image_path, prompt, width, height, length, seed, job_id):
         # --- Part 2: Low-noise, шаги 2-4, декод, mp4 ---
         jobs[job_id]["phase"] = 2
         cache_opt = _resolve_cache_option(cache_suffix)
+        p2_extra = None
+        p2_out = {"images": ["4", 0], "frame_rate": 16}
+        if fps == 32:
+            # RIFE-интерполяция x2 между декодом и VHS: 16 генерированных fps -> 32
+            p2_extra = {
+                "90": {"inputs": {"model_name": "rife_v4.26.safetensors"},
+                       "class_type": "FrameInterpolationModelLoader"},
+                "91": {"inputs": {"interp_model": ["90", 0], "multiplier": 2,
+                                  "images": ["4", 0]},
+                       "class_type": "FrameInterpolate"},
+            }
+            p2_out["images"] = ["91", 0]
+            p2_out["frame_rate"] = 32
         pid2 = _submit(WF_PART2, dict(common, **{
             "76": {"latent": cache_opt},
-        }))
+            "59": p2_out,
+        }), extra_nodes=p2_extra)
         jobs[job_id]["prompt_id"] = pid2
         jobstore.put(job_id, {"status": "queued", "phase": 2, "prompt_id": pid2,
                               "seed": seed, "prompt": prompt})
@@ -408,6 +424,15 @@ async def list_tools() -> list[Tool]:
                         "description": "Optional: fix the seed to reproduce or iterate "
                                        "on a previous result. Default: random.",
                     },
+                    "fps": {
+                        "type": "integer",
+                        "enum": [16, 32],
+                        "description": "Playback fps. Wan generates 16 fps natively; "
+                                       "32 = RIFE x2 frame interpolation (smoother, "
+                                       "no new generative detail). Default 16. If the "
+                                       "user asks for 24-30 fps, use 32.",
+                        "default": 16,
+                    },
                 },
                 "required": ["prompt", "image", "resolution", "aspect"],
             },
@@ -463,11 +488,15 @@ async def call_tool(name: str, arguments: dict) -> list:
         # длина кратна 4 (4-step lightning: шаги 0-2 / 2-4 по кадрам латента)
         length -= length % 4
         seed = arguments.get("seed")
+        fps = int(arguments.get("fps", 16))
+        if fps not in (16, 32):
+            return [TextContent(type="text",
+                    text=f"Unsupported fps: {fps}. Use 16 (native) or 32 (RIFE x2 interpolation).")]
         job_id = f"vid_{random.randint(0, 10**8)}"
         jobs[job_id] = {"status": "queued", "phase": 1}
         loop = asyncio.get_event_loop()
         threading.Thread(target=_run_video_job,
-                         args=(image_path, prompt, width, height, length, seed, job_id),
+                         args=(image_path, prompt, width, height, length, seed, job_id, fps),
                          daemon=True).start()
 
         deadline = time.time() + FAST_WAIT
