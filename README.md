@@ -134,9 +134,9 @@ yield a more closed surface.
 start image with Wan 2.2 I2V (14B GGUF, Lightning 4-step, two-phase
 High/Low-noise with a latent cache between phases). `image` is an absolute path
 of the local start frame (first frame); `prompt` describes the motion and
-camera. `resolution` (480p/720p) and `aspect` (16:9/9:16) map to explicit
-sizes (e.g. 9:16 720p = 720x1280); 1:1 is intentionally absent — square is
-outside Wan 2.2's training distribution and visibly morphs; **the model must ASK the user for any of
+camera. Sizes follow Wan 2.2's native buckets: 480p = 832x480 (16:9 only),
+720p = 1280x720 or 720x1280 (9:16). 1:1 and 480p portrait are intentionally
+absent — off-distribution sizes visibly degrade (morphing, blotchy backgrounds).; **the model must ASK the user for any of
 these that were not mentioned in the request, not guess them**. `length` is
 frames at 16 fps, default 81 (~5 s), capped at 121 — higher values can exceed
 12 GB of VRAM on the target GPU.
@@ -400,6 +400,8 @@ comfy-image-3d and comfy-video MCP servers:
   image (first frame) into an mp4 in ~/comfy_images (Wan 2.2 I2V). Takes minutes; you get
   a job_id and poll check_image. MANDATORY: if the user did not mention the aspect ratio
   (16:9 / 9:16) or the quality (480p / 720p), ASK for the missing ones BEFORE
+  calling. Vertical (9:16) is 720p-only (720x1280); 480p is landscape-only
+  (832x480) — off-bucket sizes produce blotchy backgrounds.
   calling — never guess. Default length 81 frames (~5 s at 16 fps).
 - check_image(job_id) — readiness poll. Present on all servers and accepts
   ANY job_id (jobs live in a shared registry): poll via the same server you started
@@ -411,7 +413,7 @@ Rules:
 - "Draw/generate" → generate_image.
 - "Animate this picture / make a video" → generate_video. If the request lacks the aspect
   ratio or the quality (480p/720p) — ask first (e.g. "9:16 720p?" for a phone-vertical
-  video). 9:16 720p = 720x1280, 16:9 720p = 1280x720.
+  video). Vertical 9:16 is 720p-only (720x1280); 480p is landscape-only (832x480).
 - The user asks for several variants/options ("give me a few to choose from") →
   generate_image with n=2..4 in ONE call instead of several separate jobs; all variants
   arrive after check_image.
