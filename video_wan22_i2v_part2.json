@@ -74,12 +74,13 @@
       "width": 832,
       "height": 480,
       "upscale_method": "lanczos",
-      "keep_proportion": true,
+      "keep_proportion": "crop",
+      "pad_color": "0, 0, 0",
+      "crop_position": "center",
       "divisible_by": 16,
-      "crop": "disabled",
       "image": ["14", 0]
     },
-    "class_type": "ImageResizeKJ"
+    "class_type": "ImageResizeKJv2"
   },
   "45": {
     "inputs": {
