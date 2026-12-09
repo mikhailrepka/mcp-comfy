@@ -482,6 +482,45 @@ def _convert_video(path, fmt, quality, max_width, max_height, fps):
     return out, f"{os.path.getsize(out) // 1024}KB"
 
 
+def _add_audio(video, audio, start=0.0, volume=1.0, fade_out=0.0,
+               loop_audio=False):
+    """ffmpeg: положить аудио на видео (замена звуковой дорожки).
+    start — задержка старта аудио внутри видео (сек); loop_audio зацикливает
+    короткий трек на всю длину видео; fade_out — затухание в конце (сек)."""
+    out = os.path.splitext(video)[0] + "_audio.mp4"
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    if loop_audio:
+        cmd += ["-stream_loop", "-1"]
+    cmd += ["-i", audio, "-i", video]
+    af = []
+    if start:
+        af.append(f"adelay={int(float(start) * 1000)}:all=1")
+    if volume is not None and float(volume) != 1.0:
+        af.append(f"volume={float(volume)}")
+    if fade_out:
+        # фейд от конца КЛИПА: конец = start + длительность аудио (до -shortest)
+        dur = _video_duration(audio)
+        end = (start + (dur or 0)) or 0
+        st = max(0.0, end - float(fade_out))
+        af.append(f"afade=t=out:st={st:.2f}:d={float(fade_out)}")
+    if af:
+        cmd += ["-af", ",".join(af)]
+    cmd += ["-map", "1:v:0", "-map", "0:a:0", "-shortest",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", out]
+    subprocess.run(cmd, check=True)
+    return out
+
+
+def _video_duration(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", path], capture_output=True, text=True, timeout=30)
+        return float(out.stdout.strip())
+    except Exception:
+        return None
+
+
 def _fmt_note(p):
     """"(WxH fps KB)" через ffprobe; tolerant при отсутствии ffprobe."""
     try:
@@ -642,6 +681,53 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="add_audio",
+            description="Put an audio track onto a finished video (ffmpeg, instant, "
+                        "no re-encode of the video stream): replaces/creates the sound "
+                        "track. Handles trimming a music piece to the clip length "
+                        "(-shortest), looping a short audio over a long video, start "
+                        "delay, volume and fade-out. The result is a new mp4 next to "
+                        "the source.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "video": {
+                        "type": "string",
+                        "description": "Absolute path of the video file.",
+                    },
+                    "audio": {
+                        "type": "string",
+                        "description": "Absolute path of the audio file (mp3/wav/m4a...).",
+                    },
+                    "start": {
+                        "type": "number",
+                        "description": "Delay before the audio starts, seconds into the "
+                                       "video. Default 0.",
+                        "default": 0,
+                    },
+                    "volume": {
+                        "type": "number",
+                        "description": "Audio volume multiplier (1.0 = unchanged, "
+                                       "0.5 = quieter). Default 1.0.",
+                        "default": 1.0,
+                    },
+                    "fade_out": {
+                        "type": "number",
+                        "description": "Fade-out duration at the end, seconds. "
+                                       "Default 0 (off).",
+                        "default": 0,
+                    },
+                    "loop_audio": {
+                        "type": "boolean",
+                        "description": "Loop the audio until the video ends (for short "
+                                       "tracks). Default false.",
+                        "default": False,
+                    },
+                },
+                "required": ["video", "audio"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -776,6 +862,25 @@ async def call_tool(name: str, arguments: dict) -> list:
             return [TextContent(type="text", text=f"{path}: {note}")]
         return [TextContent(type="text",
                 text=f"Video ready: {out} {_fmt_note(out)} (source: {path})")]
+
+    if name == "add_audio":
+        video, audio = arguments["video"], arguments["audio"]
+        missing = [p for p in (video, audio) if not os.path.isfile(p)]
+        if missing:
+            return [TextContent(type="text",
+                    text=f"Files not found: {', '.join(missing)}")]
+        try:
+            out = await asyncio.to_thread(
+                _add_audio, video, audio,
+                float(arguments.get("start", 0)),
+                float(arguments.get("volume", 1.0)),
+                float(arguments.get("fade_out", 0)),
+                bool(arguments.get("loop_audio", False)))
+        except subprocess.CalledProcessError as e:
+            return [TextContent(type="text", text=f"ffmpeg failed: {e}")]
+        return [TextContent(type="text",
+                text=f"Video ready: {out} {_fmt_note(out)} (source: {video}, "
+                     f"audio: {audio})")]
 
     raise ValueError(f"Unknown tool: {name}")
 

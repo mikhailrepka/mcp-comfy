@@ -12,7 +12,7 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `check_image` | image-to-video generation (Wan 2.2 I2V, two-phase High/Low-noise), ffmpeg concat/convert — mp4 in `~/comfy_images` |
+| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `check_image` | image-to-video generation (Wan 2.2 I2V, two-phase High/Low-noise), ffmpeg concat/convert — mp4 in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
 `edit_image`, `remove_background` and `upscale_image` immediately with a
@@ -412,6 +412,9 @@ comfy-image-3d and comfy-video MCP servers:
   stream copy; parts must share resolution/fps — generate_video results do).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — local
   ffmpeg convert/resize (no AI); run it before concat if parts differ in size/fps.
+- add_audio(video, audio, [start], [volume], [fade_out], [loop_audio]) — put an audio
+  track on a finished video (ffmpeg, instant): trims to clip length, loops short tracks,
+  delay/volume/fade-out supported. Video stream is not re-encoded.
 - check_image(job_id) — readiness poll. Present on all servers and accepts
   ANY job_id (jobs live in a shared registry): poll via the same server you started
   the job with, but any server works if needed. It returns one of: the finished

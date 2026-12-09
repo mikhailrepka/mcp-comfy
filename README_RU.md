@@ -11,7 +11,7 @@
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование по текстовой инструкции (Qwen-Image edit), удаление фона, конвертация формата/качества |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | нейро-апскейл SeedVR2 |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), локально GLB → STL/OBJ/PLY, ремонт до watertight для печати |
-| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный High/Low-noise), ffmpeg-склейка/конвертация — mp4 в `~/comfy_images` |
+| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный High/Low-noise), ffmpeg-склейка/конвертация — mp4 в `~/comfy_images` |
 
 Протокол: рендерящий инструмент ставит задачу в очередь ComfyUI и быстро
 отвечает — `edit_image`, `remove_background` и `upscale_image` сразу возвращают
@@ -322,6 +322,9 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
   stream copy; части должны совпадать по разрешению/fps — результаты generate_video совпадают).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — локальная
   ffmpeg-конвертация/ресайз (без ИИ); вызывай ПЕРЕД concat, если части различаются.
+- add_audio(video, audio, [start], [volume], [fade_out], [loop_audio]) — наложить звуковую
+  дорожку на готовое видео (ffmpeg, мгновенно): обрезка по длине клипа, зацикливание коротких
+  треков, задержка старта/громкость/затухание. Видеопоток не перекодируется.
 - check_image(job_id) — опрос готовности. Есть на всех серверах и принимает
   ЛЮБОЙ job_id (задачи в общем реестре): возвращай картинку по тому же вызову,
   каким делал задачу, но при необходимости можно опрашивать через любой сервер.

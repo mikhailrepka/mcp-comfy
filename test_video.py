@@ -169,7 +169,7 @@ class McpRegistrationTests(unittest.TestCase):
         tools = asyncio.run(vsrv.list_tools())
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
-                          "check_image"])
+                          "add_audio", "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -348,6 +348,47 @@ class ConcatConvertTests(unittest.TestCase):
             for f in (a, b):
                 if os.path.exists(f):
                     os.remove(f)
+
+
+class AddAudioTests(unittest.TestCase):
+    """add_audio: реальные мини-видео/аудио через ffmpeg."""
+
+    def _make_media(self):
+        video = tempfile.mktemp(suffix=".mp4")
+        audio = tempfile.mktemp(suffix=".wav")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "testsrc=duration=2:size=320x240:rate=8",
+                        "-pix_fmt", "yuv420p", video], check=True)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1.5", audio], check=True)
+        return video, audio
+
+    def test_add_audio_basic(self):
+        video, audio = self._make_media()
+        try:
+            res = asyncio.run(vsrv.call_tool(
+                "add_audio", {"video": video, "audio": audio}))
+            self.assertIn("Video ready", res[0].text)
+            out = res[0].text.split("Video ready: ")[1].split(" ")[0]
+            # звуковая дорожка есть и короче видео (обрезана по -shortest)
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "a:0",
+                 "-show_entries", "stream=codec_name", "-of", "csv=p=0", out],
+                capture_output=True, text=True)
+            self.assertIn("aac", probe.stdout)
+        finally:
+            for f in (video, audio, out if "out" in dir() else None):
+                if f and os.path.exists(f):
+                    os.remove(f)
+
+    def test_add_audio_missing(self):
+        res = asyncio.run(vsrv.call_tool(
+            "add_audio", {"video": "/no/a.mp4", "audio": "/no/b.wav"}))
+        self.assertIn("not found", res[0].text)
+
+    def test_tool_listed(self):
+        tools = asyncio.run(vsrv.list_tools())
+        self.assertIn("add_audio", [t.name for t in tools])
 
 
 class ForeignCheckTests(unittest.TestCase):
