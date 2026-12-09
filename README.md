@@ -407,7 +407,8 @@ comfy-image-3d and comfy-video MCP servers:
   in this math; if the requested duration exceeds ~7.5 s, render length=121 (the
   maximum) and say so. Optional fps: 16 (native) or 32 (RIFE x2 interpolation,
   smoother) — if the user asks for 24-30 fps, use fps=32; Wan cannot generate
-  more than 16 fps natively.
+  more than 16 fps natively. Two frames given (first + last)? Pass them as
+  image + end_image — FLF2V mode generates the motion BETWEEN them.
 - concat_videos(paths[2-6]) — join finished videos sequentially into one mp4 (instant ffmpeg
   stream copy; parts must share resolution/fps — generate_video results do).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — local
@@ -535,6 +536,8 @@ comfy-mcp/
 ├── video_wan22_i2v_part1.json       # video workflow, phase 1 (High-noise, steps 0-2)
 ├── video_wan22_i2v_part2.json       # video workflow, phase 2 (Low-noise, steps 2-4, mp4)
 ├── video_seedvr2_upscale.json       # SeedVR2 video upscale workflow (AI)
+├── video_wan22_flf2v_part1.json     # FLF2V workflow, phase 1 (first->last frame)
+├── video_wan22_flf2v_part2.json     # FLF2V workflow, phase 2
 └── installer/
     ├── install.sh                   # macOS/Linux installer (venv + LM Studio registration)
     ├── install.ps1                   # Windows installer
