@@ -85,7 +85,9 @@ def _cfg_int(name, default):
 
 
 FAST_WAIT = _cfg_int("COMFY_FAST_WAIT", 25)          # inline-ожидание generate_video
-CHECK_WAIT_INLINE = _cfg_int("COMFY_CHECK_WAIT", 30)  # один вызов check_image (сек)
+# ВИДЕО: проверки в 5 раз длиннее фото-серверов (рендер минут, частые вызовы
+# забивают чат одними check'ами). env COMFY_CHECK_WAIT переопределяет.
+CHECK_WAIT_INLINE = _cfg_int("COMFY_CHECK_WAIT", 150)  # один вызов check_image (сек)
 POLL_INTERVAL = 2      # видео долгие — опрашивать каждую секунду незачем
 JOB_DEADLINE = 3600    # фоновый дедлайн задачи (сек), обе фазы суммарно
 
@@ -731,7 +733,7 @@ async def list_tools() -> list[Tool]:
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
-                        "to ~30 s per call; videos take minutes, so call check_image again "
+                        "to ~2.5 min per call; videos take minutes, so call check_image again "
                         "and again until the 'Video ready:' line arrives. IMPORTANT: never "
                         "end your turn while the job is still rendering — a reply like "
                         "'Task accepted' or 'Rendering 0%…' WITHOUT a new check_image call "
@@ -747,8 +749,9 @@ async def list_tools() -> list[Tool]:
                     },
                     "wait": {
                         "type": "integer",
-                        "description": "Max seconds to wait in this call. Default 30.",
-                        "default": 30,
+                        "description": "Max seconds to wait in this call. Default 150 "
+                                       "(videos render for minutes — long waits are fine).",
+                        "default": 150,
                     },
                 },
                 "required": ["job_id"],
