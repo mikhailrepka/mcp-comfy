@@ -469,6 +469,21 @@ Rules:
   between calls). Report it and create the job again — exactly once.
 ```
 
+## Managing the servers on the install box
+
+`installer/comfy-mcp.sh` (macOS/Linux) and `installer/comfy-mcp.ps1`
+(Windows) — status / restart / doctor for the running MCP server processes:
+
+```bash
+~/comfy-mcp/installer/comfy-mcp.sh status   # version, processes, mcp.json, PC, queue
+~/comfy-mcp/installer/comfy-mcp.sh restart  # kill stale MCP processes (LM Studio re-spawns them)
+~/comfy-mcp/installer/comfy-mcp.sh doctor   # import + MCP registration + tools listing + process hygiene + PC
+```
+
+`doctor` exits non-zero on any problem (failed import, missing MCP handler
+registration, stale processes, PC unreachable). Normal process count is 5 per
+client (LM Studio, ZCode, VS Code each keep their own copies).
+
 ## Project structure
 
 ```
@@ -497,6 +512,8 @@ comfy-mcp/
     ├── install.ps1                   # Windows installer
     ├── update.sh                    # macOS/Linux updater (--check / --yes)
     ├── update.ps1                   # Windows updater
+    ├── comfy-mcp.sh                 # status/restart/doctor for MCP processes (macOS/Linux)
+    ├── comfy-mcp.ps1                # same for Windows
     ├── uninstall.sh                 # removes entries from mcp.json (bash)
     └── uninstall.ps1                # removes entries from mcp.json (PowerShell)
 ```

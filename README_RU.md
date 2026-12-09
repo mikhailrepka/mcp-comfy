@@ -377,6 +377,18 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
   между вызовами). Сообщи об этом и создай задачу заново — ровно один раз.
 ```
 
+## Управление серверами на машине установки
+
+`installer/comfy-mcp.sh` (macOS/Linux) и `installer/comfy-mcp.ps1` (Windows) — status / restart / doctor для запущенных MCP-процессов:
+
+```bash
+~/comfy-mcp/installer/comfy-mcp.sh status   # версия, процессы, mcp.json, PC, очередь
+~/comfy-mcp/installer/comfy-mcp.sh restart  # убить протухшие MCP-процессы (LM Studio поднимет новые)
+~/comfy-mcp/installer/comfy-mcp.sh doctor   # импорт + MCP-регистрация + список инструментов + гигиена процессов + PC
+```
+
+`doctor` завершается с ненулевым кодом при любой проблеме (упавший импорт, отсутствие MCP-регистрации, протухшие процессы, недоступный PC). Норма процессов: 5 на клиента (LM Studio, ZCode, VS Code — каждый держит свои копии).
+
 ## Структура проекта
 
 ```
@@ -401,6 +413,8 @@ comfy-mcp/
     ├── install.ps1                  # инсталлер Windows
     ├── update.sh                    # апдейтер macOS/Linux (--check / --yes)
     ├── update.ps1                   # апдейтер Windows
+    ├── comfy-mcp.sh                 # status/restart/doctor MCP-процессов (macOS/Linux)
+    ├── comfy-mcp.ps1                # то же для Windows
     ├── uninstall.sh                 # удаление записей из mcp.json (bash)
     └── uninstall.ps1                # удаление записей из mcp.json (PowerShell)
 ```
