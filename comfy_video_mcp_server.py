@@ -21,6 +21,7 @@ import os
 import random
 import threading
 import time
+import subprocess
 import urllib.parse
 import urllib.request
 import uuid
@@ -236,61 +237,119 @@ def _fetch_video(pid):
     return out
 
 
-def _run_video_job(image_path, prompt, width, height, length, seed, job_id, fps=16):
+def _last_frame_png(mp4_path, png_path):
+    """Последний кадр сегмента -> png (стартовое изображение следующего)."""
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-sseof", "-0.1",
+         "-i", mp4_path, "-frames:v", "1", png_path],
+        check=True)
+    return png_path
+
+
+def _concat_mp4(parts, out_path):
+    """Склейка сегментов (одинаковый кодек/fps -> concat demuxer без перекодирования)."""
+    lst = out_path + ".list"
+    with open(lst, "w") as fh:
+        for p in parts:
+            fh.write(f"file '{p}'\n")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+         "-i", lst, "-c", "copy", out_path],
+        check=True)
+    os.remove(lst)
+    return out_path
+
+
+def _plan_segments(seconds, fps):
+    """(сегменты, кадров на сегмент): 120 кадров = 7.5 c генерации на сегмент."""
+    total = int(seconds) * 16
+    seg_len = 120
+    segs = max(1, -(-total // seg_len))
+    return segs, seg_len
+
+
+def _run_video_job(image_path, prompt, width, height, length, seed, job_id,
+                   fps=16, seconds=None):
     """Фоновый воркер: Part 1 -> кэш латента -> Part 2 -> mp4."""
+    # seconds -> цепочка сегментов по 120 кадров (7.5 c) со склейкой;
+    # одиночный клип (seconds<=7) идёт старым путём без ffmpeg
+    if seconds is not None and seconds > 7:
+        seg_total, seg_len = _plan_segments(seconds, fps)
+    else:
+        seg_total, seg_len = 1, length
     cache_suffix = f"wan22_{job_id}"
     try:
-        remote_name = _upload_image(image_path)
         seed = int(seed) if seed is not None else random.randint(0, 2 ** 32)
-        common = {
-            "13": {"text": prompt},
-            "14": {"image": remote_name},
-            "33": {"width": width, "height": height},
-            "10": {"length": length},
-            "81": {},  # clip_name уже в workflow-файле; узел оставлен для явности
-        }
-        deadline = time.time() + JOB_DEADLINE
-
-        # --- Part 1: High-noise, шаги 0-2, кэш латента ---
-        jobs[job_id]["phase"] = 1
-        pid1 = _submit(WF_PART1, dict(common, **{
-            "3": {"noise_seed": seed},
-            "73": {"latent_suffix": cache_suffix},
-        }))
-        jobs[job_id]["prompt_id"] = pid1
-        jobstore.put(job_id, {"status": "queued", "phase": 1, "prompt_id": pid1,
-                              "seed": seed, "prompt": prompt})
-        _wait_phase(pid1, job_id, deadline)
-
-        # --- Part 2: Low-noise, шаги 2-4, декод, mp4 ---
-        jobs[job_id]["phase"] = 2
-        cache_opt = _resolve_cache_option(cache_suffix)
-        p2_extra = None
-        p2_out = {"images": ["4", 0], "frame_rate": 16}
-        if fps == 32:
-            # RIFE-интерполяция x2 между декодом и VHS: 16 генерированных fps -> 32
-            p2_extra = {
-                "90": {"inputs": {"model_name": "rife_v4.26.safetensors"},
-                       "class_type": "FrameInterpolationModelLoader"},
-                "91": {"inputs": {"interp_model": ["90", 0], "multiplier": 2,
-                                  "images": ["4", 0]},
-                       "class_type": "FrameInterpolate"},
+        deadline = time.time() + JOB_DEADLINE + seg_total * 900
+        parts = []
+        cur_image = image_path
+        for seg in range(1, seg_total + 1):
+            jobs[job_id]["segment"] = seg
+            if seg > 1:
+                # старт следующего сегмента = последний кадр предыдущего
+                cur_image = _last_frame_png(
+                    parts[-1],
+                    os.path.join(OUTPUT_DIR, f"{job_id}_seg{seg - 1}_last.png"))
+            remote_name = _upload_image(cur_image)
+            common = {
+                "13": {"text": prompt},
+                "14": {"image": remote_name},
+                "33": {"width": width, "height": height},
+                "10": {"length": seg_len},
+                "81": {},  # clip_name уже в workflow-файле; узел оставлен для явности
             }
-            p2_out["images"] = ["91", 0]
-            p2_out["frame_rate"] = 32
-        pid2 = _submit(WF_PART2, dict(common, **{
-            "76": {"latent": cache_opt},
-            "59": p2_out,
-        }), extra_nodes=p2_extra)
-        jobs[job_id]["prompt_id"] = pid2
-        jobstore.put(job_id, {"status": "queued", "phase": 2, "prompt_id": pid2,
-                              "seed": seed, "prompt": prompt})
-        _wait_phase(pid2, job_id, deadline)
 
-        path = _fetch_video(pid2)
-        if not path:
-            raise RuntimeError("no mp4 in ComfyUI outputs")
-        jobs[job_id] = {"status": "done", "path": path, "seed": seed}
+            # --- Part 1: High-noise, шаги 0-2, кэш латента ---
+            jobs[job_id]["phase"] = 1
+            suf = f"{cache_suffix}_{seg}"
+            pid1 = _submit(WF_PART1, dict(common, **{
+                "3": {"noise_seed": seed},
+                "73": {"latent_suffix": suf},
+            }))
+            jobs[job_id]["prompt_id"] = pid1
+            jobstore.put(job_id, {"status": "queued", "phase": 1, "prompt_id": pid1,
+                                  "seed": seed, "prompt": prompt,
+                                  "segment": seg, "segments": seg_total})
+            _wait_phase(pid1, job_id, deadline)
+
+            # --- Part 2: Low-noise, шаги 2-4, декод, mp4 ---
+            jobs[job_id]["phase"] = 2
+            cache_opt = _resolve_cache_option(suf)
+            p2_extra = None
+            p2_out = {"images": ["4", 0], "frame_rate": 16}
+            if fps == 32:
+                # RIFE-интерполяция x2 между декодом и VHS: 16 генерированных fps -> 32
+                p2_extra = {
+                    "90": {"inputs": {"model_name": "rife_v4.26.safetensors"},
+                           "class_type": "FrameInterpolationModelLoader"},
+                    "91": {"inputs": {"interp_model": ["90", 0], "multiplier": 2,
+                                      "images": ["4", 0]},
+                           "class_type": "FrameInterpolate"},
+                }
+                p2_out["images"] = ["91", 0]
+                p2_out["frame_rate"] = 32
+            pid2 = _submit(WF_PART2, dict(common, **{
+                "76": {"latent": cache_opt},
+                "59": p2_out,
+            }), extra_nodes=p2_extra)
+            jobs[job_id]["prompt_id"] = pid2
+            jobstore.put(job_id, {"status": "queued", "phase": 2, "prompt_id": pid2,
+                                  "seed": seed, "prompt": prompt,
+                                  "segment": seg, "segments": seg_total})
+            _wait_phase(pid2, job_id, deadline)
+
+            path = _fetch_video(pid2)
+            if not path:
+                raise RuntimeError("no mp4 in ComfyUI outputs")
+            parts.append(path)
+
+        if len(parts) == 1:
+            final = parts[0]
+        else:
+            final = os.path.join(OUTPUT_DIR, f"comfy_video_chain_{job_id}.mp4")
+            _concat_mp4(parts, final)
+        jobs[job_id] = {"status": "done", "path": final, "seed": seed,
+                        "segments": seg_total}
         jobstore.put(job_id, jobs[job_id])
     except Exception as e:
         jobs[job_id] = {"status": "error", "error": str(e)}
@@ -330,19 +389,23 @@ def _ws_listen_loop():
 
 
 def _progress_note(job):
+    seg = f", segment {job['segment']}/{job['segments']}" \
+        if job.get("segments") and job["segments"] > 1 else ""
     pid = job.get("prompt_id")
     pr = job.get("progress") or (ws_progress.get(pid) if pid else None)
     if pr and pr.get("max"):
         return (f" Progress: {pr['value']}/{pr['max']} steps "
                 f"({int(pr['value'] * 100 / pr['max'])}%), "
-                f"phase {job.get('phase', 1)}/2.")
-    return ""
+                f"phase {job.get('phase', 1)}/2{seg}.")
+    return seg + "." if seg else ""
 
 
 def _content_for_result(job):
     if job["status"] == "done":
+        seg = f"\nSegments: {job['segments']}" \
+            if job.get("segments", 1) > 1 else ""
         return [TextContent(type="text",
-                text=f"Video ready: {job['path']}\nSeed: {job.get('seed')}")]
+                text=f"Video ready: {job['path']}\nSeed: {job.get('seed')}{seg}")]
     return [TextContent(type="text", text=f"Video generation failed: {job['error']}")]
 
 
@@ -354,8 +417,10 @@ def _foreign_check(job_id, wait=20):
                 text=f"Unknown job_id: {job_id}. It may belong to a restarted session — "
                      f"start a new task.")]
     if rec.get("status") == "done":
+        seg = f"\nSegments: {rec['segments']}" \
+            if rec.get("segments", 1) > 1 else ""
         return [TextContent(type="text",
-                text=f"Video ready: {rec['path']}\nSeed: {rec.get('seed')}")]
+                text=f"Video ready: {rec['path']}\nSeed: {rec.get('seed')}{seg}")]
     if rec.get("status") == "error":
         return [TextContent(type="text", text=f"Task failed: {rec.get('error')}")]
     pr = rec.get("progress")
@@ -376,10 +441,64 @@ Vertical video (9:16) is 720p only (720x1280); 480p is landscape-only (832x480).
 BEFORE calling this tool — do not guess. 9:16 720p = 720x1280 portrait, 16:9 720p = \
 1280x720 landscape. 720p is much slower; 480p is the safe default on this GPU.
 
-length: number of GENERATED frames, ALWAYS counted at 16 fps (81 ≈ 5 s, cap 121 ≈ 7.5 s): \
-length = duration_seconds × 16. The fps parameter is PLAYBACK-ONLY (interpolation) and \
-must NOT be used in this calculation. If the requested duration exceeds ~7.5 s, use \
-length=121 (the maximum), render, and tell the user the clip came out at maximum length."""
+length: number of GENERATED frames for a single clip, ALWAYS counted at 16 fps (81 ≈ 5 s, \
+cap 121 ≈ 7.5 s): length = duration_seconds × 16. The fps parameter is PLAYBACK-ONLY \
+(interpolation) and must NOT be used in this calculation. For durations over ~7.5 s use \
+`seconds` instead: the server chains ~7.5 s segments (each continues from the previous \
+segment's last frame) and concatenates them into one mp4 — up to 30 s. Warn the user that \
+chained renders take proportionally longer and may have slight motion seams between segments."""
+
+
+def _convert_video(path, fmt, quality, max_width, max_height, fps):
+    """ffmpeg-конвертация/ресайз; возвращает (новый_путь, заметка)."""
+    if fmt is None and max_width is None and max_height is None and fps is None:
+        return path, "unchanged (no target format/size/fps given)"
+    base, ext = os.path.splitext(path)
+    out = (base + f"_c.{fmt}") if fmt else (base + "_c.mp4")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", path]
+    vf = []
+    # запятые внутри min() экранируются: это разделители аргументов фильтра
+    if max_width and max_height:
+        vf.append(f"scale=min({max_width}\,iw):min({max_height}\,ih):"
+                  f"force_original_aspect_ratio=decrease")
+    elif max_width:
+        vf.append(f"scale=min({max_width}\,iw):-2")
+    elif max_height:
+        vf.append(f"scale=-2:min({max_height}\,ih)")
+    if vf:
+        cmd += ["-vf", ",".join(vf)]
+    if fps:
+        cmd += ["-r", str(int(fps))]
+    if fmt == "webm":
+        crf = max(10, min(40, int(45 - quality / 3)))
+        cmd += ["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0"]
+    else:
+        fmt = fmt or "mp4"
+        crf = max(18, min(32, int(48 - quality / 3)))
+        cmd += ["-c:v", "libx264", "-crf", str(crf), "-pix_fmt", "yuv420p"]
+    cmd += ["-preset", "fast"]
+    cmd.append(out)
+    subprocess.run(cmd, check=True)
+    return out, f"{os.path.getsize(out) // 1024}KB"
+
+
+def _fmt_note(p):
+    """"(WxH fps KB)" через ffprobe; tolerant при отсутствии ffprobe."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height,nb_frames,avg_frame_rate",
+             "-of", "csv=p=0", p], capture_output=True, text=True, timeout=30)
+        w_h = out.stdout.strip().split(",")
+        fps = w_h[3] if len(w_h) > 3 else "?"
+        try:
+            fps = round(float(fps)) if fps not in ("?", "0/0", "") else "?"
+        except ValueError:
+            pass
+        kb = os.path.getsize(p) // 1024
+        return f"({w_h[0]}x{w_h[1]} {fps}fps {kb}KB)"
+    except Exception:
+        return f"({os.path.getsize(p) // 1024}KB)"
 
 
 @app.list_tools()
@@ -417,11 +536,26 @@ async def list_tools() -> list[Tool]:
                         "type": "integer",
                         "minimum": 17,
                         "maximum": 121,
-                        "description": "GENERATED frames, always counted at 16 fps: "
-                                       "duration_seconds × 16 (81 ≈ 5 s, max 121 ≈ 7.5 s). "
-                                       "fps does NOT change this math — it is playback "
-                                       "interpolation only. Default 81.",
+                        "description": "GENERATED frames for a SINGLE clip, always "
+                                       "counted at 16 fps: duration_seconds × 16 "
+                                       "(81 ≈ 5 s, max 121 ≈ 7.5 s). fps does NOT change "
+                                       "this math — it is playback interpolation only. "
+                                       "For durations over ~7.5 s use `seconds` instead "
+                                       "(chain rendering). Default 81.",
                         "default": 81,
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 30,
+                        "description": "Target duration in seconds (2-30). Use INSTEAD "
+                                       "of length when the user asks for more than ~7.5 s: "
+                                       "the server renders a chain of ~7.5 s segments "
+                                       "(each starting from the previous segment's last "
+                                       "frame) and concatenates them into ONE mp4. "
+                                       "Renders sequentially — expect roughly "
+                                       "segments × single-clip time. When seconds is "
+                                       "given, ignore length.",
                     },
                     "seed": {
                         "type": "integer",
@@ -440,6 +574,71 @@ async def list_tools() -> list[Tool]:
                     },
                 },
                 "required": ["prompt", "image", "resolution", "aspect"],
+            },
+        ),
+        Tool(
+            name="concat_videos",
+            description="Concatenate 2-6 finished video files sequentially into ONE mp4 "
+                        "(ffmpeg stream copy, instant, no re-encoding). All parts must "
+                        "have the same resolution and fps — results of generate_video do. "
+                        "Use to join clips the user made separately.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 2,
+                        "maxItems": 6,
+                        "description": "Absolute paths of the video files, in playback order.",
+                    },
+                },
+                "required": ["paths"],
+            },
+        ),
+        Tool(
+            name="convert_video",
+            description="Convert/resize a finished video locally with ffmpeg (no AI): "
+                        "change container/codec (mp4/webm), cap resolution "
+                        "(max_width/max_height, keeps aspect), or change fps. Cheap and "
+                        "safe: call it BEFORE concat_videos if the parts differ in "
+                        "size/fps. Returns the new file path; the original stays "
+                        "untouched.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path of the source video file.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["mp4", "webm"],
+                        "description": "Target container/codec. Default: keep mp4.",
+                    },
+                    "quality": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 100,
+                        "description": "Encoding quality 30-100 (higher = better/bigger). "
+                                       "Default 90.",
+                        "default": 90,
+                    },
+                    "max_width": {
+                        "type": "integer",
+                        "description": "Cap the video width in pixels (keeps aspect).",
+                    },
+                    "max_height": {
+                        "type": "integer",
+                        "description": "Cap the video height in pixels (keeps aspect).",
+                    },
+                    "fps": {
+                        "type": "integer",
+                        "description": "Target playback fps (e.g. 24 to slow down an "
+                                       "interpolated 32fps clip for extra duration).",
+                    },
+                },
+                "required": ["path"],
             },
         ),
         Tool(
@@ -488,12 +687,22 @@ async def call_tool(name: str, arguments: dict) -> list:
                     text=f"Unknown resolution/aspect: {res} {asp}. "
                          f"Supported: 480p 16:9, 720p 16:9, 720p 9:16. NOTE: vertical (9:16) exists only in 720p — 480p portrait is not a native Wan bucket and produces blotchy backgrounds; if the user asks for vertical 480p, use 720p 9:16 and say why.")]
         width, height = SIZES[res][asp]
-        length = int(arguments.get("length", DEFAULT_LENGTH))
-        length = max(17, min(length, MAX_LENGTH))
-        # длина кратна 4 (4-step lightning: шаги 0-2 / 2-4 по кадрам латента)
-        length -= length % 4
         seed = arguments.get("seed")
         fps = int(arguments.get("fps", 16))
+        seconds = arguments.get("seconds")
+        seconds = int(seconds) if seconds is not None else None
+        if seconds is not None and not (2 <= seconds <= 30):
+            return [TextContent(type="text",
+                    text=f"Unsupported seconds: {seconds}. Chain rendering supports "
+                         f"2-30 s; longer is not practical on this GPU.")]
+        if seconds is not None and seconds <= 7:
+            seconds = None  # одиночный клип, length как раньше
+        length = int(arguments.get("length", DEFAULT_LENGTH))
+        if seconds is None:
+            length = max(17, min(length, MAX_LENGTH))
+            length -= length % 4
+        else:
+            length = 120  # сегментный путь: 7.5 c на сегмент
         if fps not in (16, 32):
             return [TextContent(type="text",
                     text=f"Unsupported fps: {fps}. Use 16 (native) or 32 (RIFE x2 interpolation).")]
@@ -501,7 +710,8 @@ async def call_tool(name: str, arguments: dict) -> list:
         jobs[job_id] = {"status": "queued", "phase": 1}
         loop = asyncio.get_event_loop()
         threading.Thread(target=_run_video_job,
-                         args=(image_path, prompt, width, height, length, seed, job_id, fps),
+                         args=(image_path, prompt, width, height, length, seed, job_id,
+                               fps, seconds),
                          daemon=True).start()
 
         deadline = time.time() + FAST_WAIT
@@ -526,6 +736,46 @@ async def call_tool(name: str, arguments: dict) -> list:
         return [TextContent(type="text",
                 text=f"Still rendering (job_id={job_id}).{_progress_note(jobs[job_id])} "
                      f"Call check_image again.")]
+
+    if name == "concat_videos":
+        paths = arguments.get("paths", [])
+        missing = [p for p in paths if not os.path.isfile(p)]
+        if missing:
+            return [TextContent(type="text",
+                    text=f"Files not found: {', '.join(missing)}")]
+        out = os.path.join(OUTPUT_DIR,
+                           f"concat_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
+        try:
+            _concat_mp4(paths, out)
+        except subprocess.CalledProcessError as e:
+            return [TextContent(type="text",
+                    text=f"Concat failed (parts may differ in resolution/fps — "
+                         f"run convert_video on them first): {e}")]
+        notes = " ".join(_fmt_note(p) for p in paths)
+        return [TextContent(type="text",
+                text=f"Video ready: {out} ({len(paths)} parts joined) "
+                     f"{_fmt_note(out)}\nParts: {notes}")]
+
+    if name == "convert_video":
+        path = arguments["path"]
+        if not os.path.isfile(path):
+            return [TextContent(type="text", text=f"File not found: {path}")]
+        fmt = arguments.get("format")
+        if fmt and fmt not in ("mp4", "webm"):
+            return [TextContent(type="text",
+                    text=f"Unsupported format: {fmt}. Use mp4 or webm.")]
+        quality = int(arguments.get("quality", 90))
+        try:
+            out, note = await asyncio.to_thread(
+                _convert_video, path, fmt, quality,
+                arguments.get("max_width"), arguments.get("max_height"),
+                arguments.get("fps"))
+        except subprocess.CalledProcessError as e:
+            return [TextContent(type="text", text=f"ffmpeg failed: {e}")]
+        if out == path:
+            return [TextContent(type="text", text=f"{path}: {note}")]
+        return [TextContent(type="text",
+                text=f"Video ready: {out} {_fmt_note(out)} (source: {path})")]
 
     raise ValueError(f"Unknown tool: {name}")
 

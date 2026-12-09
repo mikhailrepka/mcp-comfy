@@ -9,6 +9,7 @@ import asyncio
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -36,7 +37,11 @@ def _captured_submit():
             captured.append(json.loads(req.data.decode())["prompt"])
             return io.BytesIO(json.dumps({"prompt_id": f"pid{counter['n']}"}).encode())
         if "/object_info" in url:
-            suffix = captured[0]["73"]["inputs"]["latent_suffix"] if captured else "s"
+            suffix = "s"
+            for wf in reversed(captured):        # свежий part1 (сегменты добавляют новые)
+                if "73" in wf:
+                    suffix = wf["73"]["inputs"]["latent_suffix"]
+                    break
             opts = {"Load Cache": {"input": {"optional": {"latent": [
                 "COMBO", {"options": ["nothing cached",
                                       f"{suffix}.latent [output]"]}]}}}}
@@ -95,8 +100,7 @@ class PipelineTests(unittest.TestCase):
         captured, _ = _run_job()
         p2 = captured[1]
         self.assertEqual(p2["76"]["inputs"]["latent"],
-                         f"{p2['73']['inputs']['latent_suffix'] if '73' in p2 else 'x'}"
-                         if False else "wan22_vid_test.latent [output]")
+                         "wan22_vid_test_1.latent [output]")
         self.assertEqual(p2["30"]["inputs"]["unet_name"],
                          "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf")
         self.assertEqual(p2["2"]["inputs"]["start_at_step"], 2)
@@ -163,7 +167,83 @@ class McpRegistrationTests(unittest.TestCase):
         self.assertIn("ListToolsRequest", names)
         self.assertIn("CallToolRequest", names)
         tools = asyncio.run(vsrv.list_tools())
-        self.assertEqual([t.name for t in tools], ["generate_video", "check_image"])
+        self.assertEqual([t.name for t in tools],
+                         ["generate_video", "concat_videos", "convert_video",
+                          "check_image"])
+
+
+class ChainTests(unittest.TestCase):
+    """seconds>7 -> цепочка сегментов со склейкой; <=7 -> одиночный клип."""
+
+    def _fake_ffmpeg(self):
+        """Подмена subprocess.run (last-frame + concat) и Plan-хелперов."""
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if "-sseof" in cmd:
+                # создадим "png", чтобы _upload_image (замокан) получил путь
+                open(cmd[-1], "wb").write(b"png")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        return calls, fake_run
+
+    def test_plan(self):
+        self.assertEqual(vsrv._plan_segments(10, 32), (2, 120))
+        self.assertEqual(vsrv._plan_segments(30, 32), (4, 120))
+        self.assertEqual(vsrv._plan_segments(8, 16), (2, 120))
+
+    def test_chain_two_segments(self):
+        import subprocess as sp
+        calls, fake = self._fake_ffmpeg()
+        captured, fake_urlopen = _captured_submit()
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "_upload_image", return_value="remote.png"), \
+                mock.patch.object(vsrv, "_last_frame_png",
+                                  side_effect=lambda mp4, png: png), \
+                mock.patch.object(vsrv, "_concat_mp4",
+                                  side_effect=lambda parts, out: out), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.subprocess, "run", side_effect=fake):
+            vsrv.jobs["vid_chain"] = {"status": "queued", "phase": 1}
+            vsrv._run_video_job(image_path="start.png", prompt="t", width=832,
+                                height=480, length=120, seed=42, job_id="vid_chain",
+                                fps=16, seconds=10)
+        job = vsrv.jobs["vid_chain"]
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["segments"], 2)
+        # 2 сегмента x 2 фазы = 4 сабмита
+        self.assertEqual(len(captured), 4)
+        # сегментные суффиксы кэша уникальны
+        s1 = captured[0]["73"]["inputs"]["latent_suffix"]
+        s2 = captured[2]["73"]["inputs"]["latent_suffix"]
+        self.assertNotEqual(s1, s2)
+        self.assertTrue(s1.endswith("_1") and s2.endswith("_2"))
+        # одиночный путь не пострадал
+        captured2, fake2 = _captured_submit()
+        with mock.patch("urllib.request.urlopen", side_effect=fake2), \
+                mock.patch.object(vsrv, "_upload_image", return_value="remote.png"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
+            vsrv.jobs["vid_single"] = {"status": "queued", "phase": 1}
+            vsrv._run_video_job(image_path="start.png", prompt="t", width=832,
+                                height=480, length=81, seed=1, job_id="vid_single",
+                                fps=16, seconds=None)
+        self.assertEqual(len(captured2), 2)
+
+    def test_seconds_schema(self):
+        tools = asyncio.run(vsrv.list_tools())
+        gen = {t.name: t for t in tools}["generate_video"]
+        self.assertIn("seconds", gen.inputSchema["properties"])
+        self.assertIn("chain", gen.inputSchema["properties"]["seconds"]["description"])
+        self.assertIn("seconds", gen.description)
+
+    def test_seconds_out_of_range(self):
+        with tempfile.NamedTemporaryFile(suffix=".png") as fh:
+            res = asyncio.run(vsrv.call_tool(
+                "generate_video", {"prompt": "x", "image": fh.name,
+                                   "resolution": "480p", "aspect": "16:9",
+                                   "seconds": 60}))
+        self.assertIn("Unsupported seconds", res[0].text)
 
 
 class FpsTests(unittest.TestCase):
@@ -194,6 +274,80 @@ class FpsTests(unittest.TestCase):
                 "generate_video", {"prompt": "x", "image": fh.name,
                                    "resolution": "480p", "aspect": "16:9", "fps": 24}))
         self.assertIn("Unsupported fps", res[0].text)
+
+
+class ConcatConvertTests(unittest.TestCase):
+    """concat_videos/convert_video: контракты инструментов и ffmpeg-пути."""
+
+    def test_handlers_registered(self):
+        tools = asyncio.run(vsrv.list_tools())
+        names = [t.name for t in tools]
+        self.assertIn("concat_videos", names)
+        self.assertIn("convert_video", names)
+
+    def test_concat_missing_file(self):
+        res = asyncio.run(vsrv.call_tool(
+            "concat_videos", {"paths": ["/tmp/a.mp4", "/nonexistent/b.mp4"]}))
+        self.assertIn("not found", res[0].text)
+
+    def test_convert_missing_file(self):
+        res = asyncio.run(vsrv.call_tool(
+            "convert_video", {"path": "/nonexistent/a.mp4"}))
+        self.assertIn("not found", res[0].text)
+
+    def test_convert_bad_format(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as fh:
+            res = asyncio.run(vsrv.call_tool(
+                "convert_video", {"path": fh.name, "format": "avi"}))
+        self.assertIn("Unsupported format", res[0].text)
+
+    def test_convert_no_changes(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as fh:
+            res = asyncio.run(vsrv.call_tool(
+                "convert_video", {"path": fh.name}))
+        self.assertIn("unchanged", res[0].text)
+
+    def test_convert_resize_real_ffmpeg(self):
+        # мини-mp4 через ffmpeg, потом ресайз
+        src = tempfile.mktemp(suffix=".mp4")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "testsrc=duration=0.5:size=320x240:rate=8",
+                        "-pix_fmt", "yuv420p", src], check=True)
+        try:
+            res = asyncio.run(vsrv.call_tool(
+                "convert_video", {"path": src, "max_height": 120}))
+            self.assertIn("Video ready", res[0].text)
+            out = res[0].text.split("Video ready: ")[1].split(" ")[0]
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=height", "-of", "csv=p=0", out],
+                capture_output=True, text=True)
+            self.assertEqual(int(probe.stdout.strip()), 120)
+        finally:
+            for f in (src,):
+                if os.path.exists(f):
+                    os.remove(f)
+
+    def test_concat_real_ffmpeg(self):
+        import subprocess as sp
+        a = tempfile.mktemp(suffix=".mp4")
+        b = tempfile.mktemp(suffix=".mp4")
+        for f in (a, b):
+            sp.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                    "-i", f"testsrc=duration=0.5:size=320x240:rate=8",
+                    "-pix_fmt", "yuv420p", f], check=True)
+        try:
+            res = asyncio.run(vsrv.call_tool("concat_videos", {"paths": [a, b]}))
+            self.assertIn("2 parts joined", res[0].text)
+            out = res[0].text.split("Video ready: ")[1].split(" ")[0]
+            probe = sp.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=nb_frames", "-of",
+                            "csv=p=0", out], capture_output=True, text=True)
+            self.assertGreaterEqual(int(probe.stdout.strip()), 6)
+        finally:
+            for f in (a, b):
+                if os.path.exists(f):
+                    os.remove(f)
 
 
 class ForeignCheckTests(unittest.TestCase):

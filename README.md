@@ -12,7 +12,7 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video`, `check_image` | image-to-video generation (Wan 2.2 I2V, two-phase High/Low-noise) — mp4 in `~/comfy_images` |
+| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `check_image` | image-to-video generation (Wan 2.2 I2V, two-phase High/Low-noise), ffmpeg concat/convert — mp4 in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
 `edit_image`, `remove_background` and `upscale_image` immediately with a
@@ -130,7 +130,7 @@ yield a more closed surface.
 
 ## Video generation (comfy-video)
 
-`generate_video(prompt, image, resolution, aspect, [length], [seed])` animates a
+`generate_video(prompt, image, resolution, aspect, [length] | [seconds], [fps], [seed])` animates a
 start image with Wan 2.2 I2V (14B GGUF, Lightning 4-step, two-phase
 High/Low-noise with a latent cache between phases). `image` is an absolute path
 of the local start frame (first frame); `prompt` describes the motion and
@@ -408,6 +408,10 @@ comfy-image-3d and comfy-video MCP servers:
   maximum) and say so. Optional fps: 16 (native) or 32 (RIFE x2 interpolation,
   smoother) — if the user asks for 24-30 fps, use fps=32; Wan cannot generate
   more than 16 fps natively.
+- concat_videos(paths[2-6]) — join finished videos sequentially into one mp4 (instant ffmpeg
+  stream copy; parts must share resolution/fps — generate_video results do).
+- convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — local
+  ffmpeg convert/resize (no AI); run it before concat if parts differ in size/fps.
 - check_image(job_id) — readiness poll. Present on all servers and accepts
   ANY job_id (jobs live in a shared registry): poll via the same server you started
   the job with, but any server works if needed. It returns one of: the finished
