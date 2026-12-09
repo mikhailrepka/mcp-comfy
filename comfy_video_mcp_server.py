@@ -91,10 +91,12 @@ JOB_DEADLINE = 3600    # фоновый дедлайн задачи (сек), о
 OUTPUT_DIR = os.path.expanduser("~/comfy_images")
 
 # (width, height) по качеству и формату; всё кратно 16 (divisible_by ImageResizeKJ)
-# 1:1 убран 2026-12-09: квадрат — вне тренировочного распределения Wan 2.2,
-# видео в нём заметно плывёт (проверено живым сравнением на одном кадре).
+# Родные бакеты Wan 2.2 I2V: 832x480 (landscape 480p) и 1280x720/720x1280.
+# 1:1 убран: квадрат вне тренировочного распределения (плывёт).
+# 480p-портрет (480x832) убран: НЕ родной бакет — латент фона собирается
+# грязными пятнами (живой тест 2026-12-09, сравнение с 720x1280 на одном кадре).
 SIZES = {
-    "480p": {"16:9": (832, 480), "9:16": (480, 832)},
+    "480p": {"16:9": (832, 480)},
     "720p": {"16:9": (1280, 720), "9:16": (720, 1280)},
 }
 DEFAULT_LENGTH = 81    # ~5 c при 16 fps; 101+ кадр на 3060 12GB может упереться в VRAM
@@ -353,7 +355,8 @@ High/Low-noise) on the remote PC. Videos take several minutes, so this returns a
 then poll check_image with it until the mp4 arrives.
 
 RESOLUTION RULES (mandatory): if the user's request does not mention the aspect ratio \
-(16:9 / 9:16) OR the quality (480p / 720p), ASK the user for the missing ones \
+(16:9 / 9:16) OR the quality (480p / 720p), ASK the user for the missing ones.
+Vertical video (9:16) is 720p only (720x1280); 480p is landscape-only (832x480). \
 BEFORE calling this tool — do not guess. 9:16 720p = 720x1280 portrait, 16:9 720p = \
 1280x720 landscape. 720p is much slower; 480p is the safe default on this GPU.
 
@@ -453,7 +456,7 @@ async def call_tool(name: str, arguments: dict) -> list:
         if res not in SIZES or asp not in SIZES[res]:
             return [TextContent(type="text",
                     text=f"Unknown resolution/aspect: {res} {asp}. "
-                         f"Supported: 480p/720p × 16:9 or 9:16.")]
+                         f"Supported: 480p 16:9, 720p 16:9, 720p 9:16. NOTE: vertical (9:16) exists only in 720p — 480p portrait is not a native Wan bucket and produces blotchy backgrounds; if the user asks for vertical 480p, use 720p 9:16 and say why.")]
         width, height = SIZES[res][asp]
         length = int(arguments.get("length", DEFAULT_LENGTH))
         length = max(17, min(length, MAX_LENGTH))

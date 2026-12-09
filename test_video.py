@@ -111,6 +111,10 @@ class SizeMappingTests(unittest.TestCase):
     def test_landscape_480(self):
         self.assertEqual(vsrv.SIZES["480p"]["16:9"], (832, 480))
 
+    def test_no_portrait_480(self):
+        # 480x832 — не родной бакет Wan, фон собирается пятнами; вертикаль только 720p
+        self.assertNotIn("9:16", vsrv.SIZES["480p"])
+
     def test_all_divisible_by_16(self):
         for res, m in vsrv.SIZES.items():
             for asp, (w, h) in m.items():
