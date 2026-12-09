@@ -476,6 +476,23 @@ Rules:
   between calls). Report it and create the job again — exactly once.
 ```
 
+## Setting up the ComfyUI box for video (comfy-video)
+
+The video workflow needs custom node packs and ~19 GB of models — one script
+does it all on the ComfyUI machine (run with the SAME python as ComfyUI):
+
+```bash
+python installer/comfy_bootstrap.py --comfy-dir "C:\...\ComfyUI"        # + --sage for speed
+```
+
+It installs the node packs (ComfyUI-GGUF, rgthree, KJNodes, WAS,
+VideoHelperSuite — via git; alternatively use ComfyUI-Manager), downloads the
+models (Wan 2.2 I2V Q4_K_M unets, umt5-xxl Q6_K encoder, wan VAE, Lightning
+LoRAs, RIFE v4.26), patches `nodes_frame_interpolation.py` for PyTorch 2.6
+(weights_only). Resumable: rerun after a network break. Then restart ComfyUI
+and register the MCP servers with `install.sh`/`install.ps1` as usual.
+The exact requirements are in the "Требования к ComfyUI" table below.
+
 ## Managing the servers on the install box
 
 `installer/comfy-mcp.sh` (macOS/Linux) and `installer/comfy-mcp.ps1`

@@ -384,6 +384,16 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
   между вызовами). Сообщи об этом и создай задачу заново — ровно один раз.
 ```
 
+## Настройка машины ComfyUI для видео (comfy-video)
+
+Видео-воркфлоу требует паки кастомных нод и ~19 ГБ моделей — один скрипт делает это на машине ComfyUI (запускать тем же python, что и ComfyUI):
+
+```bash
+python installer/comfy_bootstrap.py --comfy-dir "C:\...\ComfyUI"        # + --sage для скорости
+```
+
+Он ставит паки нод (ComfyUI-GGUF, rgthree, KJNodes, WAS, VideoHelperSuite — через git; либо ComfyUI-Manager), скачивает модели (Wan 2.2 I2V Q4_K_M унеты, umt5-xxl Q6_K энкодер, wan VAE, Lightning LoRA, RIFE v4.26), патчит `nodes_frame_interpolation.py` под PyTorch 2.6 (weights_only). Докачивает после обрыва сети. Затем перезапусти ComfyUI и зарегистрируй MCP-серверы через `install.sh`/`install.ps1` как обычно. Точные требования — в таблице «Требования к ComfyUI» ниже.
+
 ## Управление серверами на машине установки
 
 `installer/comfy-mcp.sh` (macOS/Linux) и `installer/comfy-mcp.ps1` (Windows) — status / restart / doctor для запущенных MCP-процессов:
