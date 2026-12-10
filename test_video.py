@@ -257,6 +257,8 @@ class ChainEndImageTests(unittest.TestCase):
                                   side_effect=lambda p: "remote_" + os.path.basename(p)), \
                 mock.patch.object(vsrv, "_last_frame_png",
                                   side_effect=lambda mp4, png: png), \
+                mock.patch.object(vsrv, "_concat_mp4",
+                                  side_effect=lambda parts, out: out), \
                 mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
                 mock.patch.object(vsrv.time, "sleep"):
             vsrv.jobs["vid_ce"] = {"status": "queued", "phase": 1}
