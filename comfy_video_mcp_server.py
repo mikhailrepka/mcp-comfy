@@ -564,16 +564,29 @@ def _run_lipsync_job(video_path, audio_path, lips_expression, steps, job_id):
         jobstore.put(job_id, jobs[job_id])
 
 
+_PHASE_DESC = {
+    1: "High-noise pass (draft motion)",
+    2: "Low-noise pass (detail + mp4 encode) — final phase",
+}
+
+
 def _progress_note(job):
     seg = f", segment {job['segment']}/{job['segments']}" \
         if job.get("segments") and job["segments"] > 1 else ""
+    phase = job.get("phase", 1)
+    desc = _PHASE_DESC.get(phase, "")
     pid = job.get("prompt_id")
     pr = job.get("progress") or (ws_progress.get(pid) if pid else None)
+    parts = []
     if pr and pr.get("max"):
-        return (f" Progress: {pr['value']}/{pr['max']} steps "
-                f"({int(pr['value'] * 100 / pr['max'])}%), "
-                f"phase {job.get('phase', 1)}/2{seg}.")
-    return seg + "." if seg else ""
+        parts.append(f"steps {pr['value']}/{pr['max']}")
+    if desc:
+        parts.append(desc)
+    if seg:
+        parts.append(seg.lstrip(", "))
+    if not parts:
+        return ""
+    return " Progress: " + ", ".join(parts) + "."
 
 
 def _content_for_result(job):
@@ -600,9 +613,13 @@ def _foreign_check(job_id, wait=20):
     if rec.get("status") == "error":
         return [TextContent(type="text", text=f"Task failed: {rec.get('error')}")]
     pr = rec.get("progress")
+    phase = rec.get("phase", 1)
+    desc = _PHASE_DESC.get(phase, "")
     prog = ""
     if pr and pr.get("max"):
-        prog = f" Progress: {pr['value']}/{pr['max']} ({int(pr['value'] * 100 / pr['max'])}%), phase {rec.get('phase', 1)}/2."
+        prog = (f" Progress: steps {pr['value']}/{pr['max']}"
+                + (f" — {desc}" if desc else "")
+                + f" (phase {phase}/2).")
     return [TextContent(type="text",
             text=f"Still rendering (job_id={job_id}).{prog} Call check_image again.")]
 
@@ -1063,7 +1080,11 @@ async def list_tools() -> list[Tool]:
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
                         "to ~45 s per call; videos take minutes, so call check_image again "
-                        "and again until the 'Video ready:' line arrives. IMPORTANT: never "
+                        "and again until the 'Video ready:' line arrives. The render has "
+                        "TWO phases: 1/2 High-noise (draft motion), 2/2 Low-noise (detail "
+                        "+ mp4 encode, final). The step percentage RESTARTS at the "
+                        "beginning of each phase — that is normal, not an error. Report "
+                        "the phase name, not guesses. IMPORTANT: never "
                         "end your turn while the job is still rendering — a reply like "
                         "'Task accepted' or 'Rendering 0%…' WITHOUT a new check_image call "
                         "is forbidden. If still rendering, you MAY include a one-line "
