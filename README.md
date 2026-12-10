@@ -408,7 +408,12 @@ comfy-image-3d and comfy-video MCP servers:
   maximum) and say so. Optional fps: 16 (native) or 32 (RIFE x2 interpolation,
   smoother) — if the user asks for 24-30 fps, use fps=32; Wan cannot generate
   more than 16 fps natively. Two frames given (first + last)? Pass them as
-  image + end_image — FLF2V mode generates the motion BETWEEN them.
+  image + end_image — FLF2V mode generates the motion BETWEEN them (end_image
+  ONLY for a distinct user-provided last frame; NEVER the first frame again —
+  the clip would loop to its start). Durations over ~7.5 s with a single image
+  -> seconds: the server chains segments automatically, each continuing from
+  the previous last frame. Multi-part scenario (scene A, then B)? Generate
+  SEPARATE clips per part and join them with concat_videos.
   Talking character? tts -> mix_audio -> add_audio -> lip_sync(video, audio):
   LatentSync re-renders the mouth to match the audio (face must be visible;
   video-first audio-second — no drift by construction).
