@@ -203,7 +203,7 @@ class ChainTests(unittest.TestCase):
                 mock.patch.object(vsrv, "_last_frame_png",
                                   side_effect=lambda mp4, png: png), \
                 mock.patch.object(vsrv, "_concat_mp4",
-                                  side_effect=lambda parts, out: out), \
+                                  side_effect=lambda *a, **k: a[-1]), \
                 mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
                 mock.patch.object(vsrv.subprocess, "run", side_effect=fake):
             vsrv.jobs["vid_chain"] = {"status": "queued", "phase": 1}
@@ -258,7 +258,7 @@ class ChainEndImageTests(unittest.TestCase):
                 mock.patch.object(vsrv, "_last_frame_png",
                                   side_effect=lambda mp4, png: png), \
                 mock.patch.object(vsrv, "_concat_mp4",
-                                  side_effect=lambda parts, out: out), \
+                                  side_effect=lambda *a, **k: a[-1]), \
                 mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
                 mock.patch.object(vsrv.time, "sleep"):
             vsrv.jobs["vid_ce"] = {"status": "queued", "phase": 1}
