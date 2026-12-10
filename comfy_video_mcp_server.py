@@ -322,17 +322,52 @@ def _last_frame_png(mp4_path, png_path):
     return png_path
 
 
-def _concat_mp4(parts, out_path):
-    """Склейка сегментов (одинаковый кодек/fps -> concat demuxer без перекодирования)."""
-    lst = out_path + ".list"
-    with open(lst, "w") as fh:
-        for p in parts:
-            fh.write(f"file '{p}'\n")
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
-         "-i", lst, "-c", "copy", out_path],
-        check=True)
-    os.remove(lst)
+def _concat_mp4(parts, out_path, fade=0.0):
+    """Склейка сегментов. fade>0 — кроссфейд на стыках (xfade, перекодирует);
+    скрывает перезапуск движения между независимо сгенерёнными сегментами.
+    fade=0 — мгновенный stream copy (части должны совпадать по параметрам)."""
+    if fade <= 0 or len(parts) < 2:
+        lst = out_path + ".list"
+        with open(lst, "w") as fh:
+            for p in parts:
+                fh.write(f"file '{p}'\n")
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+             "-i", lst, "-c", "copy", out_path],
+            check=True)
+        os.remove(lst)
+        return out_path
+    # xfade: смещения считаются от длительностей частей (минус фейды на стыках)
+    durs = []
+    for p in parts:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", p], capture_output=True, text=True, check=True)
+        durs.append(float(out.stdout.strip()))
+    inputs = []
+    for p in parts:
+        inputs += ["-i", p]
+    filters, offset, acc = [], 0.0, 0.0
+    for i in range(len(parts) - 1):
+        acc += durs[i]
+        if i > 0:
+            acc -= fade * i
+        offset = acc - fade
+        out_lbl = f"v{i}" if i < len(parts) - 2 else "vout"
+        a_out = f"a{i}" if i < len(parts) - 2 else "aout"
+        filters.append(
+            f"[{i if i == 0 else f'v{i - 1}'}:v][{i + 1}:v]"
+            f"xfade=transition=fade:duration={fade}:offset={offset:.3f}[{out_lbl}]")
+    fc = ";".join(filters)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"] + inputs + [
+        "-filter_complex", fc, "-map", "[vout]", "-c:v", "libx264",
+        "-crf", "18", "-pix_fmt", "yuv420p", "-preset", "fast"]
+    if len(parts) > 2:
+        cmd[cmd.index("-map") + 1] = "[vout]"
+    # аудио у сегментов генерации обычно нет; если есть у всех — можно добавить,
+    # для простоты v1 склеивает только видео при кроссфейде
+    cmd.append(out_path)
+    subprocess.run(cmd, check=True)
     return out_path
 
 
@@ -433,7 +468,7 @@ def _run_video_job(image_path, prompt, width, height, length, seed, job_id,
             final = parts[0]
         else:
             final = os.path.join(OUTPUT_DIR, f"comfy_video_chain_{job_id}.mp4")
-            _concat_mp4(parts, final)
+            _concat_mp4(parts, final, fade=0.4)
         jobs[job_id] = {"status": "done", "path": final, "seed": seed,
                         "segments": seg_total}
         jobstore.put(job_id, jobs[job_id])
