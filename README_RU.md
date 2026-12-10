@@ -11,7 +11,7 @@
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование по текстовой инструкции (Qwen-Image edit), удаление фона, конвертация формата/качества |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | нейро-апскейл SeedVR2 |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), локально GLB → STL/OBJ/PLY, ремонт до watertight для печати |
-| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный), SeedVR2 AI-апскейл, ffmpeg-склейка/конвертация — mp4 в `~/comfy_images` |
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный, FLF2V), SeedVR2 AI-апскейл, LatentSync липсинк, TTS с клонированием голоса, MusicGen музыка, Stable Audio SFX, ffmpeg-склейка/конвертация — файлы в `~/comfy_images` |
 
 Протокол: рендерящий инструмент ставит задачу в очередь ComfyUI и быстро
 отвечает — `edit_image`, `remove_background` и `upscale_image` сразу возвращают
@@ -328,7 +328,9 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
   склеивай через concat_videos.
   Говорящий персонаж? tts -> mix_audio -> add_audio -> lip_sync(video, audio):
   LatentSync перерисовывает рот под аудио (лицо должно быть видно; конвейер
-  «сначала видео, потом звук» — рассинхрон исключён конструктивно).
+  «сначала видео, потом звук» — рассинхрон исключён конструктивно). Немой клип нужны шаги/дождь/ветер ->
+  generate_sfx(описание, seconds). Фоновая музыка -> generate_music(описание
+  жанра, seconds).
 - concat_videos(paths[2-6]) — склейка готовых видео подряд в один mp4 (мгновенный ffmpeg
   stream copy; части должны совпадать по разрешению/fps — результаты generate_video совпадают).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — локальная

@@ -12,7 +12,7 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video`, `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase), SeedVR2 AI upscale, ffmpeg concat/convert — mp4 in `~/comfy_images` |
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase, FLF2V), SeedVR2 AI upscale, LatentSync lip sync, TTS with voice cloning, MusicGen music, Stable Audio SFX, ffmpeg concat/convert — files in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
 `edit_image`, `remove_background` and `upscale_image` immediately with a
@@ -416,7 +416,9 @@ comfy-image-3d and comfy-video MCP servers:
   SEPARATE clips per part and join them with concat_videos.
   Talking character? tts -> mix_audio -> add_audio -> lip_sync(video, audio):
   LatentSync re-renders the mouth to match the audio (face must be visible;
-  video-first audio-second — no drift by construction).
+  video-first audio-second — no drift by construction). Silent clip needs
+  footsteps/rain/wind -> generate_sfx(description, seconds). Background music
+  -> generate_music(genre description, seconds).
 - concat_videos(paths[2-6]) — join finished videos sequentially into one mp4 (instant ffmpeg
   stream copy; parts must share resolution/fps — generate_video results do).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — local
