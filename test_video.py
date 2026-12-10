@@ -169,7 +169,7 @@ class McpRegistrationTests(unittest.TestCase):
         tools = asyncio.run(vsrv.list_tools())
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
-                          "add_audio", "upscale_video", "check_image"])
+                          "add_audio", "upscale_video", "mix_audio", "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -497,6 +497,55 @@ class UpscaleTests(unittest.TestCase):
         self.assertEqual(wf["7"]["inputs"]["unet_name"],
                          "seedvr2_3b_fp8_e4m3fn.safetensors")
         self.assertEqual(wf["10"]["inputs"]["steps"], 1)
+
+
+class MixAudioTests(unittest.TestCase):
+    """mix_audio: реальные 2 дорожки через ffmpeg."""
+
+    def _make_wavs(self):
+        wavs = []
+        for freq in (440, 660):
+            f = tempfile.mktemp(suffix=".wav")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                            "-i", f"sine=frequency={freq}:duration=1.5", f], check=True)
+            wavs.append(f)
+        return wavs
+
+    def test_mix_two_tracks(self):
+        w1, w2 = self._make_wavs()
+        try:
+            res = asyncio.run(vsrv.call_tool("mix_audio", {"tracks": [
+                {"path": w1, "volume": 0.5},
+                {"path": w2, "start": 0.5, "fade_out": 0.3}]}))
+            self.assertIn("Audio ready", res[0].text)
+            out = res[0].text.split("Audio ready: ")[1].split(" ")[0]
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "csv=p=0", out], capture_output=True, text=True)
+            self.assertGreaterEqual(float(probe.stdout.strip()), 2.0)  # w2 стартует на 0.5
+        finally:
+            for f in (w1, w2):
+                if os.path.exists(f):
+                    os.remove(f)
+
+    def test_single_track_rejected(self):
+        w = tempfile.mktemp(suffix=".wav")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=0.5", w], check=True)
+        try:
+            res = asyncio.run(vsrv.call_tool("mix_audio", {"tracks": [{"path": w}]}))
+            self.assertIn("at least 2", res[0].text)
+        finally:
+            os.remove(w)
+
+    def test_missing_file(self):
+        res = asyncio.run(vsrv.call_tool("mix_audio", {"tracks": [
+            {"path": "/no/a.wav"}, {"path": "/no/b.wav"}]}))
+        self.assertIn("not found", res[0].text)
+
+    def test_tool_listed(self):
+        tools = asyncio.run(vsrv.list_tools())
+        self.assertIn("mix_audio", [t.name for t in tools])
 
 
 class ForeignCheckTests(unittest.TestCase):

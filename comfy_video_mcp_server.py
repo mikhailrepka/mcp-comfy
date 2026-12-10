@@ -609,6 +609,34 @@ def _video_duration(path):
         return None
 
 
+def _mix_audio(tracks, out_path):
+    """ffmpeg: собрать несколько дорожек в одну (amix). tracks:
+    [{path, start, volume, fade_out}] — старт в секундах от нуля микса."""
+    inputs, filters = [], []
+    for i, t in enumerate(tracks):
+        inputs += ["-i", t["path"]]
+        chain = []
+        st = float(t.get("start", 0) or 0)
+        if st:
+            chain.append(f"adelay={int(st * 1000)}:all=1")
+        vol = float(t.get("volume", 1.0))
+        if vol != 1.0:
+            chain.append(f"volume={vol}")
+        fade = float(t.get("fade_out", 0) or 0)
+        if fade:
+            dur = _video_duration(t["path"]) or 0
+            end = st + dur
+            chain.append(f"afade=t=out:st={max(0.0, end - fade):.2f}:d={fade}")
+        filters.append(f"[{i}:a]" + ",".join(chain) + "[a%d]" % i)
+    n = len(tracks)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"] + inputs + [
+        "-filter_complex", ";".join(filters) + f";" + "".join(f"[a{i}]" for i in range(n))
+        + f"amix=inputs={n}:normalize=0[aout]",
+        "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", out_path]
+    subprocess.run(cmd, check=True)
+    return out_path
+
+
 def _fmt_note(p):
     """"(WxH fps KB)" через ffprobe; tolerant при отсутствии ffprobe."""
     try:
@@ -851,6 +879,53 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="mix_audio",
+            description="Mix SEVERAL audio files into ONE track with per-track start "
+                        "offset, volume and fade-out (ffmpeg amix). Use to build a full "
+                        "soundtrack before putting it on a video with add_audio — one "
+                        "mix guarantees no drift between speech, ambience and music. "
+                        "Result: new audio file next to the sources.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "tracks": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 8,
+                        "description": "Audio layers, in any order.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {
+                                    "type": "string",
+                                    "description": "Absolute path of the audio file.",
+                                },
+                                "start": {
+                                    "type": "number",
+                                    "description": "Start offset in the mix, seconds "
+                                                   "(default 0).",
+                                    "default": 0,
+                                },
+                                "volume": {
+                                    "type": "number",
+                                    "description": "Volume multiplier (default 1.0).",
+                                    "default": 1.0,
+                                },
+                                "fade_out": {
+                                    "type": "number",
+                                    "description": "Fade-out at the end of this layer, "
+                                                   "seconds (default 0).",
+                                    "default": 0,
+                                },
+                            },
+                            "required": ["path"],
+                        },
+                    },
+                },
+                "required": ["tracks"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -1013,6 +1088,28 @@ async def call_tool(name: str, arguments: dict) -> list:
         return [TextContent(type="text",
                 text=f"Upscale is running on the remote PC (job_id={job_id}). "
                      f"Call check_image with this job_id until 'Video ready:'.")]
+
+    if name == "mix_audio":
+        tracks = arguments.get("tracks", [])
+        missing = [t["path"] for t in tracks if not os.path.isfile(t.get("path", ""))]
+        if missing:
+            return [TextContent(type="text",
+                    text=f"Files not found: {', '.join(missing)}")]
+        if len(tracks) < 2:
+            return [TextContent(type="text",
+                    text="mix_audio needs at least 2 tracks (for a single track use "
+                         "add_audio).")]
+        norm = [{"path": t["path"], "start": t.get("start", 0),
+                 "volume": t.get("volume", 1.0), "fade_out": t.get("fade_out", 0)}
+                for t in tracks]
+        out = os.path.join(OUTPUT_DIR,
+                           f"mix_{time.strftime('%Y%m%d_%H%M%S')}.m4a")
+        try:
+            out = await asyncio.to_thread(_mix_audio, norm, out)
+        except subprocess.CalledProcessError as e:
+            return [TextContent(type="text", text=f"ffmpeg failed: {e}")]
+        return [TextContent(type="text",
+                text=f"Audio ready: {out} ({len(tracks)} tracks mixed)")]
 
     if name == "add_audio":
         video, audio = arguments["video"], arguments["audio"]
