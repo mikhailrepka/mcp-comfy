@@ -376,12 +376,14 @@ def _run_video_job(image_path, prompt, width, height, length, seed, job_id,
             }
             wf1, wf2 = WF_PART1, WF_PART2
             if end_image_path:
-                # FLF2V: тот же I2V-унет, но нода First<->Last + clip vision
-                # обоих кадров; width/height в ноде 10 — прямые INT
-                end_remote = _upload_image(end_image_path)
-                wf1, wf2 = WF_FLF2V_P1, WF_FLF2V_P2
-                common["16"] = {"image": end_remote}
-                common["10"] = {"length": seg_len, "width": width, "height": height}
+                # FLF2V только в ПОСЛЕДНЕМ сегменте цепочки (или в одиночном клипе):
+                # промежуточные сегменты продолжаются с последних кадров соседей,
+                # иначе действие зацикливается к старту каждого куска
+                if seg == seg_total:
+                    end_remote = _upload_image(end_image_path)
+                    wf1, wf2 = WF_FLF2V_P1, WF_FLF2V_P2
+                    common["16"] = {"image": end_remote}
+                    common["10"] = {"length": seg_len, "width": width, "height": height}
 
             # --- Part 1: High-noise, шаги 0-2, кэш латента ---
             jobs[job_id]["phase"] = 1
@@ -750,11 +752,15 @@ async def list_tools() -> list[Tool]:
                     "end_image": {
                         "type": "string",
                         "description": "Absolute path of the LOCAL last-frame image. "
-                                       "If given, the video is generated FROM image TO "
-                                       "end_image (FLF2V): the motion is guaranteed to "
-                                       "end in this frame. Works best when both frames "
-                                       "share the same scene/subject. Same duration "
-                                       "limits as a single clip.",
+                                       "The motion is guaranteed to END in this frame "
+                                       "(FLF2V). ONLY when the user explicitly provides "
+                                       "a DISTINCT last frame — NEVER reuse the first "
+                                       "frame as end_image (the clip would loop back to "
+                                       "its start). With seconds>7.5 the end_image is "
+                                       "applied to the FINAL segment only; intermediate "
+                                       "segments continue from each other's last frames. "
+                                       "Works best when both frames share the same "
+                                       "scene/subject.",
                     },
                     "seconds": {
                         "type": "integer",

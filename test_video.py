@@ -247,6 +247,35 @@ class ChainTests(unittest.TestCase):
         self.assertIn("Unsupported seconds", res[0].text)
 
 
+class ChainEndImageTests(unittest.TestCase):
+    """end_image + seconds: FLF2V только в последнем сегменте цепочки."""
+
+    def test_end_image_last_segment_only(self):
+        captured, fake = _captured_submit()
+        with mock.patch("urllib.request.urlopen", side_effect=fake), \
+                mock.patch.object(vsrv, "_upload_image",
+                                  side_effect=lambda p: "remote_" + os.path.basename(p)), \
+                mock.patch.object(vsrv, "_last_frame_png",
+                                  side_effect=lambda mp4, png: png), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.time, "sleep"):
+            vsrv.jobs["vid_ce"] = {"status": "queued", "phase": 1}
+            vsrv._run_video_job(image_path="start.png", prompt="t", width=832,
+                                height=480, length=120, seed=1, job_id="vid_ce",
+                                fps=16, seconds=10, end_image_path="end.png")
+        job = vsrv.jobs["vid_ce"]
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["segments"], 2)
+        # сегмент 1 — обычный I2V без end_image-нод
+        p1 = captured[0]
+        self.assertEqual(p1["10"]["class_type"], "WanImageToVideo")
+        self.assertNotIn("16", p1)
+        # сегмент 2 — FLF2V с end_image
+        p2 = captured[2]
+        self.assertEqual(p2["10"]["class_type"], "WanFirstLastFrameToVideo")
+        self.assertEqual(p2["16"]["inputs"]["image"], "remote_end.png")
+
+
 class Flf2vTests(unittest.TestCase):
     """end_image -> FLF2V-граф (WanFirstLastFrameToVideo) и патчи нод."""
 
