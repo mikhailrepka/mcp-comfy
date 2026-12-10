@@ -409,6 +409,9 @@ comfy-image-3d and comfy-video MCP servers:
   smoother) — if the user asks for 24-30 fps, use fps=32; Wan cannot generate
   more than 16 fps natively. Two frames given (first + last)? Pass them as
   image + end_image — FLF2V mode generates the motion BETWEEN them.
+  Talking character? tts -> mix_audio -> add_audio -> lip_sync(video, audio):
+  LatentSync re-renders the mouth to match the audio (face must be visible;
+  video-first audio-second — no drift by construction).
 - concat_videos(paths[2-6]) — join finished videos sequentially into one mp4 (instant ffmpeg
   stream copy; parts must share resolution/fps — generate_video results do).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — local
