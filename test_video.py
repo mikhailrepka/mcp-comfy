@@ -169,7 +169,8 @@ class McpRegistrationTests(unittest.TestCase):
         tools = asyncio.run(vsrv.list_tools())
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
-                          "add_audio", "upscale_video", "mix_audio", "check_image"])
+                          "add_audio", "upscale_video", "mix_audio", "lip_sync",
+                          "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -546,6 +547,88 @@ class MixAudioTests(unittest.TestCase):
     def test_tool_listed(self):
         tools = asyncio.run(vsrv.list_tools())
         self.assertIn("mix_audio", [t.name for t in tools])
+
+
+class LipSyncTests(unittest.TestCase):
+    """lip_sync: контракт и мок-прогон воркера (node 1/3/4 патчи)."""
+
+    def test_tool_listed_and_required(self):
+        tools = asyncio.run(vsrv.list_tools())
+        ls = {t.name: t for t in tools}.get("lip_sync")
+        self.assertIsNotNone(ls)
+        self.assertEqual(sorted(ls.inputSchema["required"]), ["audio", "video"])
+
+    def test_missing_files(self):
+        res = asyncio.run(vsrv.call_tool(
+            "lip_sync", {"video": "/no/v.mp4", "audio": "/no/a.wav"}))
+        self.assertIn("not found", res[0].text)
+
+    def test_worker_patches_graph(self):
+        counter = {"n": 0}
+
+        def fake_urlopen(req, timeout=None):
+            url = getattr(req, "full_url", req)
+            if "/prompt" in url:
+                counter["n"] += 1
+                return io.BytesIO(json.dumps(
+                    {"prompt_id": f"pid{counter['n']}"}).encode())
+            if "/upload/image" in url:
+                return io.BytesIO(b'{"name": "remote_file"}')
+            if "/view" in url:
+                return io.BytesIO(b"MP4")
+            if "/history" in url:
+                pid = url.rsplit("/", 1)[-1]
+                hist = {pid: {"status": {"status_str": "success"},
+                              "outputs": {"6": {"images": [{"filename": "LatentSyncOut_00001_.mp4",
+                                                            "subfolder": "", "type": "output"}]}}}}
+                return io.BytesIO(json.dumps(hist).encode())
+            return io.BytesIO(b"{}")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "_upload_video", return_value="ups_x_v.mp4"), \
+                mock.patch.object(vsrv, "_upload_audio", return_value="aud_x_a.wav"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.time, "sleep"):
+            vsrv.jobs["lip_t"] = {"status": "queued", "phase": 1}
+            vsrv._run_lipsync_job("in.mp4", "in.wav", 2.0, 12, "lip_t")
+        job = vsrv.jobs["lip_t"]
+        self.assertEqual(job["status"], "done")
+
+        # проверить патчи графа отдельным прогоном с захватом
+        captured = []
+        counter["n"] = 0
+
+        def fake2(req, timeout=None):
+            url = getattr(req, "full_url", req)
+            if "/prompt" in url:
+                counter["n"] += 1
+                captured.append(json.loads(req.data.decode())["prompt"])
+                return io.BytesIO(json.dumps({"prompt_id": f"p{counter['n']}"}).encode())
+            if "/upload/image" in url:
+                return io.BytesIO(b'{"name": "r"}')
+            if "/view" in url:
+                return io.BytesIO(b"M")
+            if "/history" in url:
+                pid = url.rsplit("/", 1)[-1]
+                hist = {pid: {"status": {"status_str": "success"},
+                              "outputs": {"6": {"images": [{"filename": "o.mp4",
+                                                            "subfolder": "", "type": "output"}]}}}}
+                return io.BytesIO(json.dumps(hist).encode())
+            return io.BytesIO(b"{}")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake2), \
+                mock.patch.object(vsrv, "_upload_video", return_value="v.mp4"), \
+                mock.patch.object(vsrv, "_upload_audio", return_value="a.wav"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.time, "sleep"):
+            vsrv.jobs["lip_t2"] = {"status": "queued", "phase": 1}
+            vsrv._run_lipsync_job("v.mp4", "a.wav", 1.2, 10, "lip_t2")
+        wf = captured[0]
+        self.assertEqual(wf["1"]["inputs"]["file"], "v.mp4")
+        self.assertEqual(wf["3"]["inputs"]["audio"], "a.wav")
+        self.assertEqual(wf["4"]["inputs"]["lips_expression"], 1.2)
+        self.assertEqual(wf["4"]["inputs"]["inference_steps"], 10)
+        self.assertEqual(wf["4"]["class_type"], "LatentSyncNode")
 
 
 class ForeignCheckTests(unittest.TestCase):

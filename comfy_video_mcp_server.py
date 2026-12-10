@@ -60,6 +60,7 @@ WF_PART2 = os.path.join(_SRC_DIR, "video_wan22_i2v_part2.json")
 WF_UPSCALE = os.path.join(_SRC_DIR, "video_seedvr2_upscale.json")
 WF_FLF2V_P1 = os.path.join(_SRC_DIR, "video_wan22_flf2v_part1.json")
 WF_FLF2V_P2 = os.path.join(_SRC_DIR, "video_wan22_flf2v_part2.json")
+WF_LIPSYNC = os.path.join(_SRC_DIR, "video_lipsync_latentsync.json")
 
 
 def _read_local_env(env_file=None):
@@ -173,6 +174,27 @@ def _upload_image(path):
         f"{PC}/upload/image", data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     json.loads(urllib.request.urlopen(req, timeout=120).read())
+    return name
+
+
+def _upload_audio(path):
+    """Заливает аудио в ComfyUI input (для LoadAudio)."""
+    boundary = uuid.uuid4().hex
+    name = f"aud_{uuid.uuid4().hex[:8]}_{os.path.basename(path)}"
+    with open(path, "rb") as fh:
+        data = fh.read()
+    body = (
+        ("--%s\r\nContent-Disposition: form-data; name=\"image\"; "
+         "filename=\"%s\"\r\nContent-Type: audio/wav\r\n\r\n"
+         % (boundary, name)).encode()
+        + data
+        + ("\r\n--%s\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n"
+           "true\r\n--%s--\r\n" % (boundary, boundary)).encode()
+    )
+    req = urllib.request.Request(
+        f"{PC}/upload/image", data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    json.loads(urllib.request.urlopen(req, timeout=300).read())
     return name
 
 
@@ -469,6 +491,32 @@ def _run_upscale_job(video_path, multiplier, job_id):
         path = _fetch_output_video(pid)
         if not path:
             raise RuntimeError("no upscaled mp4 in ComfyUI outputs")
+        jobs[job_id] = {"status": "done", "path": path, "seed": seed}
+        jobstore.put(job_id, jobs[job_id])
+    except Exception as e:
+        jobs[job_id] = {"status": "error", "error": str(e)}
+        jobstore.put(job_id, jobs[job_id])
+
+
+def _run_lipsync_job(video_path, audio_path, lips_expression, steps, job_id):
+    try:
+        remote_video = _upload_video(video_path)
+        remote_audio = _upload_audio(audio_path)
+        seed = random.randint(0, 2 ** 32)
+        pid = _submit(WF_LIPSYNC, {
+            "1": {"file": remote_video},
+            "3": {"audio": remote_audio},
+            "4": {"seed": seed, "lips_expression": float(lips_expression),
+                  "inference_steps": int(steps)},
+        })
+        jobs[job_id]["prompt_id"] = pid
+        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed,
+                              "prompt": f"lip_sync: {video_path} + {audio_path}",
+                              "kind": "lip_sync"})
+        _wait_phase(pid, job_id, time.time() + JOB_DEADLINE * 4)
+        path = _fetch_output_video(pid)
+        if not path:
+            raise RuntimeError("no lip-synced mp4 in ComfyUI outputs")
         jobs[job_id] = {"status": "done", "path": path, "seed": seed}
         jobstore.put(job_id, jobs[job_id])
     except Exception as e:
@@ -926,6 +974,47 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="lip_sync",
+            description="Post-hoc lip sync (LatentSync 1.6 on the remote PC): re-renders "
+                        "the mouth of an EXISTING video to match the given speech audio, "
+                        "keeping the rest of the frame untouched. Face must be clearly "
+                        "visible in the clip. Video and audio should have similar "
+                        "duration (~1 s of video ≈ 1 s of processing at 20 steps). "
+                        "Returns a job_id — poll check_image until 'Video ready:'. "
+                        "lips_expression 1.0-3.0 boosts mouth expressiveness (default "
+                        "1.5). The source video stream content is regenerated only "
+                        "around the mouth.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "video": {
+                        "type": "string",
+                        "description": "Absolute path of the local video file (mp4), "
+                                       "face visible.",
+                    },
+                    "audio": {
+                        "type": "string",
+                        "description": "Absolute path of the speech audio file (wav/mp3).",
+                    },
+                    "lips_expression": {
+                        "type": "number",
+                        "minimum": 1.0,
+                        "maximum": 3.0,
+                        "description": "Mouth expressiveness boost. Default 1.5.",
+                        "default": 1.5,
+                    },
+                    "steps": {
+                        "type": "integer",
+                        "minimum": 6,
+                        "maximum": 25,
+                        "description": "Inference steps (quality vs speed). Default 20.",
+                        "default": 20,
+                    },
+                },
+                "required": ["video", "audio"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -1066,6 +1155,28 @@ async def call_tool(name: str, arguments: dict) -> list:
             return [TextContent(type="text", text=f"{path}: {note}")]
         return [TextContent(type="text",
                 text=f"Video ready: {out} {_fmt_note(out)} (source: {path})")]
+
+    if name == "lip_sync":
+        video, audio = arguments["video"], arguments["audio"]
+        missing = [p for p in (video, audio) if not os.path.isfile(p)]
+        if missing:
+            return [TextContent(type="text",
+                    text=f"Files not found: {', '.join(missing)}")]
+        expr = float(arguments.get("lips_expression", 1.5))
+        steps = int(arguments.get("steps", 20))
+        job_id = f"lip_{random.randint(0, 10**8)}"
+        jobs[job_id] = {"status": "queued", "phase": 1}
+        threading.Thread(target=_run_lipsync_job,
+                         args=(video, audio, expr, steps, job_id),
+                         daemon=True).start()
+        deadline = time.time() + FAST_WAIT
+        while time.time() < deadline:
+            await asyncio.sleep(POLL_INTERVAL)
+            if jobs[job_id]["status"] != "queued":
+                return _content_for_result(jobs[job_id])
+        return [TextContent(type="text",
+                text=f"Lip sync is running on the remote PC (job_id={job_id}). "
+                     f"Call check_image with this job_id until 'Video ready:'.")]
 
     if name == "upscale_video":
         path = arguments["path"]
