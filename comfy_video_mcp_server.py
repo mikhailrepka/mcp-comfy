@@ -468,7 +468,10 @@ def _run_video_job(image_path, prompt, width, height, length, seed, job_id,
             final = parts[0]
         else:
             final = os.path.join(OUTPUT_DIR, f"comfy_video_chain_{job_id}.mp4")
-            _concat_mp4(parts, final, fade=0.4)
+            # жёсткая склейка без кроссфейда: кадры на стыке идентичны, а фаза
+            # движения разная — dissolve проявляет разрыв сильнее резкой склейки
+            # (проверено пользователем); xfade остался в _concat_mp4 как опция
+            _concat_mp4(parts, final)
         jobs[job_id] = {"status": "done", "path": final, "seed": seed,
                         "segments": seg_total}
         jobstore.put(job_id, jobs[job_id])
