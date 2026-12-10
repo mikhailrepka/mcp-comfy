@@ -61,6 +61,7 @@ WF_UPSCALE = os.path.join(_SRC_DIR, "video_seedvr2_upscale.json")
 WF_FLF2V_P1 = os.path.join(_SRC_DIR, "video_wan22_flf2v_part1.json")
 WF_FLF2V_P2 = os.path.join(_SRC_DIR, "video_wan22_flf2v_part2.json")
 WF_LIPSYNC = os.path.join(_SRC_DIR, "video_lipsync_latentsync.json")
+WF_SFX = os.path.join(_SRC_DIR, "audio_sfx_stable_audio.json")
 
 
 def _read_local_env(env_file=None):
@@ -538,6 +539,54 @@ def _run_upscale_job(video_path, multiplier, job_id):
         jobstore.put(job_id, jobs[job_id])
 
 
+def _fetch_output_audio(pid):
+    """Аудио-результат задачи (SaveAudio пишет 'audios' с flac)."""
+    hist = _history(pid)
+    if pid not in hist:
+        return None
+    for nid, o in hist[pid].get("outputs", {}).items():
+        if not isinstance(o, dict):
+            continue
+        for g in (o.get("audios") or []) + (o.get("audio") or []):
+            if not isinstance(g, dict):
+                continue
+            params = urllib.parse.urlencode({
+                "filename": g["filename"], "subfolder": g["subfolder"],
+                "type": g["type"]})
+            data = urllib.request.urlopen(f"{PC}/view?{params}", timeout=300).read()
+            os.makedirs(OUTPUT_DIR, exist_ok=True)
+            out = os.path.join(OUTPUT_DIR, g["filename"])
+            with open(out, "wb") as fh:
+                fh.write(data)
+            return out
+    return None
+
+
+def _run_sfx_job(prompt, seconds, job_id):
+    try:
+        seed = random.randint(0, 2 ** 32)
+        prefix = f"SFX_{job_id}"
+        pid = _submit(WF_SFX, {
+            "2": {"text": prompt},
+            "4": {"seconds_total": int(seconds)},
+            "5": {"seconds": int(seconds)},
+            "6": {"seed": seed},
+            "8": {"filename_prefix": prefix},
+        })
+        jobs[job_id]["prompt_id"] = pid
+        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed,
+                              "prompt": prompt, "kind": "sfx"})
+        _wait_phase(pid, job_id, time.time() + JOB_DEADLINE)
+        path = _fetch_output_audio(pid)
+        if not path:
+            raise RuntimeError("no audio file in ComfyUI outputs")
+        jobs[job_id] = {"status": "done", "path": path, "seed": seed}
+        jobstore.put(job_id, jobs[job_id])
+    except Exception as e:
+        jobs[job_id] = {"status": "error", "error": str(e)}
+        jobstore.put(job_id, jobs[job_id])
+
+
 def _run_lipsync_job(video_path, audio_path, lips_expression, steps, job_id):
     try:
         remote_video = _upload_video(video_path)
@@ -593,8 +642,10 @@ def _content_for_result(job):
     if job["status"] == "done":
         seg = f"\nSegments: {job['segments']}" \
             if job.get("segments", 1) > 1 else ""
+        item = "Audio ready" if job["path"].endswith((".flac", ".wav", ".m4a")) \
+            else "Video ready"
         return [TextContent(type="text",
-                text=f"Video ready: {job['path']}\nSeed: {job.get('seed')}{seg}")]
+                text=f"{item}: {job['path']}\nSeed: {job.get('seed')}{seg}")]
     return [TextContent(type="text", text=f"Video generation failed: {job['error']}")]
 
 
@@ -1076,6 +1127,35 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="generate_sfx",
+            description="Generate an ambient sound effect from a text description "
+                        "(Stable Audio on the remote PC): footsteps on wood, rain, wind, "
+                        "room tone, door creaks... Returns a job_id — poll check_image "
+                        "until the 'Audio ready:' line with the file path. Ambient "
+                        "layers usually don't need frame-accurate timing — mix them "
+                        "with mix_audio and put on the video with add_audio. Describe "
+                        "the sound in English (source + character): e.g. 'heavy rain "
+                        "on a wooden roof, steady downpour'.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Sound description in English (what source, "
+                                       "what character).",
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 30,
+                        "description": "Duration of the generated audio. Default 10.",
+                        "default": 10,
+                    },
+                },
+                "required": ["prompt"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -1286,6 +1366,23 @@ async def call_tool(name: str, arguments: dict) -> list:
             return [TextContent(type="text", text=f"ffmpeg failed: {e}")]
         return [TextContent(type="text",
                 text=f"Audio ready: {out} ({len(tracks)} tracks mixed)")]
+
+    if name == "generate_sfx":
+        prompt = arguments["prompt"]
+        seconds = int(arguments.get("seconds", 10))
+        seconds = max(2, min(seconds, 30))
+        job_id = f"sfx_{random.randint(0, 10**8)}"
+        jobs[job_id] = {"status": "queued", "phase": 1}
+        threading.Thread(target=_run_sfx_job,
+                         args=(prompt, seconds, job_id), daemon=True).start()
+        deadline = time.time() + FAST_WAIT
+        while time.time() < deadline:
+            await asyncio.sleep(POLL_INTERVAL)
+            if jobs[job_id]["status"] != "queued":
+                return _content_for_result(jobs[job_id])
+        return [TextContent(type="text",
+                text=f"SFX is generating on the remote PC (job_id={job_id}). "
+                     f"Call check_image with this job_id until 'Audio ready:'.")]
 
     if name == "add_audio":
         video, audio = arguments["video"], arguments["audio"]

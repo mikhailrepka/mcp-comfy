@@ -170,7 +170,7 @@ class McpRegistrationTests(unittest.TestCase):
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
                           "add_audio", "upscale_video", "mix_audio", "lip_sync",
-                          "check_image"])
+                          "generate_sfx", "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -660,6 +660,41 @@ class LipSyncTests(unittest.TestCase):
         self.assertEqual(wf["4"]["inputs"]["lips_expression"], 1.2)
         self.assertEqual(wf["4"]["inputs"]["inference_steps"], 10)
         self.assertEqual(wf["4"]["class_type"], "LatentSyncNode")
+
+
+class SfxTests(unittest.TestCase):
+    """generate_sfx: мок-прогон (SaveAudio outputs -> flac)."""
+
+    def test_tool_listed(self):
+        tools = asyncio.run(vsrv.list_tools())
+        self.assertIn("generate_sfx", [t.name for t in tools])
+
+    def test_worker_fetches_flac(self):
+        counter = {"n": 0}
+
+        def fake_urlopen(req, timeout=None):
+            url = getattr(req, "full_url", req)
+            if "/prompt" in url:
+                counter["n"] += 1
+                return io.BytesIO(json.dumps({"prompt_id": f"p{counter['n']}"}).encode())
+            if "/view" in url:
+                return io.BytesIO(b"FLAC")
+            if "/history" in url:
+                pid = url.rsplit("/", 1)[-1]
+                hist = {pid: {"status": {"status_str": "success"},
+                              "outputs": {"8": {"audios": [{"filename": "SFX_sfx_t_00001.flac",
+                                                            "subfolder": "", "type": "output"}]}}}}
+                return io.BytesIO(json.dumps(hist).encode())
+            return io.BytesIO(b"{}")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.time, "sleep"):
+            vsrv.jobs["sfx_t"] = {"status": "queued", "phase": 1}
+            vsrv._run_sfx_job("heavy rain on wood", 10, "sfx_t")
+        job = vsrv.jobs["sfx_t"]
+        self.assertEqual(job["status"], "done")
+        self.assertTrue(job["path"].endswith(".flac"))
 
 
 class ForeignCheckTests(unittest.TestCase):
