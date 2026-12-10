@@ -54,6 +54,23 @@ def _resolve_pc(env_value=None, env_file=None):
 
 
 PC = _resolve_pc()
+# audio_tools HTTP-сервис на PC (F5-TTS + MusicGen, отдельный процесс, порт 8199)
+def _audio_url():
+    v = os.environ.get("COMFY_AUDIO_URL")
+    if not (v or "").strip():
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "local.env")) as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line.startswith("COMFY_AUDIO_URL="):
+                        v = line.split("=", 1)[1].strip().strip('"').strip("'")
+        except OSError:
+            pass
+    return (v or "").strip() or (PC.rsplit(":", 1)[0] + ":8199")
+
+
+AUDIO_URL = _audio_url()
 _SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 WF_PART1 = os.path.join(_SRC_DIR, "video_wan22_i2v_part1.json")
 WF_PART2 = os.path.join(_SRC_DIR, "video_wan22_i2v_part2.json")
@@ -537,6 +554,32 @@ def _run_upscale_job(video_path, multiplier, job_id):
     except Exception as e:
         jobs[job_id] = {"status": "error", "error": str(e)}
         jobstore.put(job_id, jobs[job_id])
+
+
+def _post_audio(endpoint, payload, out_path):
+    """POST JSON на audio_tools-сервис PC, ответ (wav-байты) -> файл."""
+    req = urllib.request.Request(
+        f"{AUDIO_URL}/{endpoint}",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"})
+    try:
+        resp = urllib.request.urlopen(req, timeout=300)
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode()).get("error", "")
+        except Exception:
+            msg = f"HTTP {e.code}"
+        raise RuntimeError(f"audio service: {msg}") from None
+    ctype = resp.headers.get("Content-Type", "")
+    data = resp.read()
+    if "audio" not in ctype and data[:2] != b"RI":
+        # сервис вернул JSON с ошибкой вместо аудио
+        raise RuntimeError("audio service returned no audio: " +
+                           data.decode(errors="replace")[:200])
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "wb") as fh:
+        fh.write(data)
+    return out_path
 
 
 def _fetch_output_audio(pid):
@@ -1156,6 +1199,69 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="tts",
+            description="Speak text with a cloned voice (F5-TTS on the remote PC, "
+                        "Russian works). Returns a wav file synchronously (~5 s). Use "
+                        "for a talking character: tts -> mix_audio -> add_audio -> "
+                        "lip_sync. IMPORTANT: the speech must FIT the clip duration — "
+                        "keep ~3-4 words per second of video, or make the video longer "
+                        "(seconds). ref_audio: a 6-15 s clean voice sample to CLONE; "
+                        "without it a default voice is used. ref_text = what is said "
+                        "in the ref sample (improves cloning).",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "Text to speak (Russian or English).",
+                    },
+                    "ref_audio": {
+                        "type": "string",
+                        "description": "Optional absolute path of a clean 6-15 s voice "
+                                       "sample to clone.",
+                    },
+                    "ref_text": {
+                        "type": "string",
+                        "description": "Optional transcript of the ref sample.",
+                    },
+                    "speed": {
+                        "type": "number",
+                        "minimum": 0.7,
+                        "maximum": 1.5,
+                        "description": "Speech speed multiplier. Default 1.0.",
+                        "default": 1.0,
+                    },
+                },
+                "required": ["text"],
+            },
+        ),
+        Tool(
+            name="generate_music",
+            description="Generate background music from a text prompt (MusicGen on "
+                        "the remote PC): lofi, ambient, rhythmic, simple guitar/drums "
+                        "etc. Returns a wav file synchronously (~1.5x the audio "
+                        "duration). Genres/descriptions in English. Use mix_audio to "
+                        "combine with speech/SFX, then add_audio onto the video.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Music description in English (genre, mood, "
+                                       "instruments, tempo).",
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 30,
+                        "description": "Duration of the generated track. Default 15.",
+                        "default": 15,
+                    },
+                },
+                "required": ["prompt"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -1383,6 +1489,44 @@ async def call_tool(name: str, arguments: dict) -> list:
         return [TextContent(type="text",
                 text=f"SFX is generating on the remote PC (job_id={job_id}). "
                      f"Call check_image with this job_id until 'Audio ready:'.")]
+
+    if name == "tts":
+        text = arguments["text"]
+        ref_audio = arguments.get("ref_audio")
+        if ref_audio and not os.path.isfile(ref_audio):
+            return [TextContent(type="text",
+                    text=f"Ref audio not found: {ref_audio}")]
+        payload = {"text": text, "speed": float(arguments.get("speed", 1.0))}
+        if ref_audio:
+            import base64
+            with open(ref_audio, "rb") as fh:
+                payload["ref_audio_b64"] = base64.b64encode(fh.read()).decode()
+        if arguments.get("ref_text"):
+            payload["ref_text"] = arguments["ref_text"]
+        out = os.path.join(OUTPUT_DIR, f"tts_{time.strftime('%Y%m%d_%H%M%S')}.wav")
+        try:
+            out = await asyncio.to_thread(_post_audio, "tts", payload, out)
+        except (RuntimeError, urllib.error.URLError, TimeoutError) as e:
+            return [TextContent(type="text", text=f"TTS failed: {e}")]
+        dur = _video_duration(out)
+        dur_note = f" Duration: {dur:.1f} s." if dur else ""
+        return [TextContent(type="text",
+                text=f"Audio ready: {out}{dur_note} Fit it into the clip duration "
+                     f"(make the video longer via seconds or shorten the text).")]
+
+    if name == "generate_music":
+        prompt = arguments["prompt"]
+        seconds = max(5, min(int(arguments.get("seconds", 15)), 30))
+        out = os.path.join(OUTPUT_DIR, f"music_{time.strftime('%Y%m%d_%H%M%S')}.wav")
+        try:
+            out = await asyncio.to_thread(_post_audio, "music",
+                                          {"prompt": prompt, "seconds": seconds}, out)
+        except (RuntimeError, urllib.error.URLError, TimeoutError) as e:
+            return [TextContent(type="text", text=f"Music generation failed: {e}")]
+        dur = _video_duration(out)
+        dur_note = f" Duration: {dur:.1f} s." if dur else ""
+        return [TextContent(type="text",
+                text=f"Audio ready: {out}{dur_note}")]
 
     if name == "add_audio":
         video, audio = arguments["video"], arguments["audio"]

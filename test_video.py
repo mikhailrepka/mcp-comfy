@@ -170,7 +170,7 @@ class McpRegistrationTests(unittest.TestCase):
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
                           "add_audio", "upscale_video", "mix_audio", "lip_sync",
-                          "generate_sfx", "check_image"])
+                          "generate_sfx", "tts", "generate_music", "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -695,6 +695,100 @@ class SfxTests(unittest.TestCase):
         job = vsrv.jobs["sfx_t"]
         self.assertEqual(job["status"], "done")
         self.assertTrue(job["path"].endswith(".flac"))
+
+
+class TtsMusicTests(unittest.TestCase):
+    """tts / generate_music: HTTP-контракт к audio_tools-сервису."""
+
+    class FakeResp(io.BytesIO):
+        headers = {"Content-Type": "audio/wav"}
+
+    def test_tools_listed(self):
+        tools = asyncio.run(vsrv.list_tools())
+        names = [t.name for t in tools]
+        self.assertIn("tts", names)
+        self.assertIn("generate_music", names)
+
+    def test_tts_posts_json_and_saves(self):
+        captured = []
+
+        def fake_urlopen(req, timeout=None):
+            captured.append((getattr(req, "full_url", req),
+                             json.loads(req.data.decode())))
+            return self.FakeResp(b"RIFF0000WAVEfmt ")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
+            res = asyncio.run(vsrv.call_tool(
+                "tts", {"text": "привет", "speed": 1.2}))
+        self.assertIn("Audio ready", res[0].text)
+        url, payload = captured[0]
+        self.assertTrue(url.startswith("http://pc:8199/tts"))
+        self.assertEqual(payload["text"], "привет")
+        self.assertEqual(payload["speed"], 1.2)
+        self.assertNotIn("ref_audio_b64", payload)
+
+    def test_tts_ref_audio_b64(self):
+        captured = []
+
+        def fake_urlopen(req, timeout=None):
+            captured.append(json.loads(req.data.decode()))
+            return self.FakeResp(b"RIFF")
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as fh:
+            fh.write(b"RIFF0000")
+            path = fh.name
+        try:
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                    mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+                    mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
+                import base64 as b64
+                res = asyncio.run(vsrv.call_tool(
+                    "tts", {"text": "x", "ref_audio": path, "ref_text": "тест"}))
+            self.assertIn("ref_audio_b64", captured[0])
+            self.assertEqual(captured[0]["ref_audio_b64"],
+                             b64.b64encode(b"RIFF0000").decode())
+            self.assertEqual(captured[0]["ref_text"], "тест")
+        finally:
+            os.remove(path)
+
+    def test_tts_ref_missing(self):
+        res = asyncio.run(vsrv.call_tool(
+            "tts", {"text": "x", "ref_audio": "/no/voice.wav"}))
+        self.assertIn("not found", res[0].text)
+
+    def test_music_posts(self):
+        captured = []
+
+        def fake_urlopen(req, timeout=None):
+            captured.append((getattr(req, "full_url", req),
+                             json.loads(req.data.decode())))
+            return self.FakeResp(b"RIFF")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
+            res = asyncio.run(vsrv.call_tool(
+                "generate_music", {"prompt": "lofi", "seconds": 15}))
+        self.assertIn("Audio ready", res[0].text)
+        url, payload = captured[0]
+        self.assertTrue(url.endswith("/music"))
+        self.assertEqual(payload, {"prompt": "lofi", "seconds": 15})
+
+    def test_music_service_error(self):
+        class Err(io.BytesIO):
+            pass
+        import urllib.error
+        def fake_urlopen(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 500,
+                                         "{}", {}, io.BytesIO(b'{"error": "boom"}'))
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
+            res = asyncio.run(vsrv.call_tool(
+                "generate_music", {"prompt": "x", "seconds": 10}))
+        self.assertTrue("boom" in res[0].text, res[0].text)
 
 
 class ForeignCheckTests(unittest.TestCase):
