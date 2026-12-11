@@ -1325,7 +1325,12 @@ async def list_tools() -> list[Tool]:
                         "type": "integer",
                         "minimum": 5,
                         "maximum": 30,
-                        "description": "Duration of the generated track. Default 15.",
+                        "description": "Duration of ONE generated part (MusicGen "
+                                       "limit 30 s). Default 15. For longer tracks: "
+                                       "call this tool several times and place the "
+                                       "parts with mix_audio at consecutive start "
+                                       "offsets (0, 30, 60...) — non-overlapping "
+                                       "layers join into one continuous track.",
                         "default": 15,
                     },
                 },
