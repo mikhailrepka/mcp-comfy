@@ -22,6 +22,18 @@ SERVERS="comfy_mcp_server.py edit_mcp_server.py upscale_mcp_server.py comfy_3d_m
 PC_URL=$(sed -n 's/^COMFY_PC_URL=//p' "$COMFY_DIR/local.env" 2>/dev/null)
 PC_URL=${PC_URL:-http://192.168.1.218:8188}
 
+AUDIO_URL=$(sed -n 's/^COMFY_AUDIO_URL=//p' "$COMFY_DIR/local.env" 2>/dev/null)
+AUDIO_URL=${AUDIO_URL:-$(echo "$PC_URL" | sed 's/:8188$/:8199/')}
+
+audio_status() {
+  echo "=== Аудио-сервис ($AUDIO_URL)"
+  if curl -s --max-time 5 "$AUDIO_URL/health" >/dev/null 2>&1; then
+    echo "  доступен (tts / generate_music работают)"
+  else
+    echo "  НЕ ЗАПУЩЕН — tts и generate_music не работают (запуск на PC: python audio_tools.py serve)"
+  fi
+}
+
 ps_matches() {
   pgrep -f "(comfy_mcp_server|edit_mcp_server|upscale_mcp_server|comfy_3d_mcp_server|comfy_video_mcp_server)\.py" 2>/dev/null
 }
@@ -69,6 +81,8 @@ print(f'  очередь: {len(q[\"queue_running\"])} running, {len(q[\"queue_pe
   else
     echo "  НЕ ДОСТУПЕН (спит? ComfyUI запущен?)"
   fi
+
+  audio_status
 }
 
 cmd_restart() {
@@ -134,11 +148,20 @@ PYEOF
   n=$(echo $pids | wc -w | tr -d ' ')
   if [ -z "$pids" ]; then
     echo "  процессов нет (LM Studio поднимет при рестарте MCP-сессии)"
-  elif [ "$n" -gt 8 ]; then
+  elif [ "$n" -gt 10 ]; then
     echo "  ВНИМАНИЕ: $n процессов (норма <=10: 5 LM Studio + 5 ZCode; VS Code держит свои копии — сравни с выводом status) — возможно протухшие, лечится: ./comfy-mcp.sh restart"
     fail=1
   else
     echo "  ok ($n процессов)"
+  fi
+
+  echo
+  echo "=== Аудио-сервис ($AUDIO_URL)"
+  if curl -s --max-time 5 "$AUDIO_URL/health" >/dev/null 2>&1; then
+    echo "  доступен (tts / generate_music работают)"
+  else
+    echo "  НЕ ЗАПУЩЕН — tts и generate_music не работают (запуск на PC: python audio_tools.py serve)"
+    fail=1
   fi
 
   echo

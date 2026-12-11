@@ -883,6 +883,64 @@ class ConvertAudioTests(unittest.TestCase):
         self.assertIn("convert_audio", [t.name for t in tools])
 
 
+class MusicChainTests(unittest.TestCase):
+    """generate_music(seconds>30): цепочка music_continue, итог подрезан."""
+
+    def test_chain_60s(self):
+        prompts = []
+
+        from test_video import TtsMusicTests
+        fake = TtsMusicTests.FakeResp
+        def fake_urlopen(req, timeout=None):
+            url = getattr(req, "full_url", req)
+            if "/music_continue" in url:
+                prompts.append(json.loads(req.data.decode()))
+                return fake(b"RIFF")
+            if "/music" in url:
+                prompts.append(json.loads(req.data.decode()))
+                return fake(b"RIFF")
+            raise AssertionError("unexpected url " + url)
+
+        # длительности: p1=20с, после p2=48с >= 60-0.5? нет -> ещё шаг; упростим:
+        # сервис возвращает "хвост+продолжение", эмулируем рост: mock ffprobe
+        durations = {"p1": 20.0}
+
+        def fake_duration(path):
+            if "p1." in path:
+                return 20.0
+            if "_m2." in path:
+                return 50.0
+            if "_final." in path:
+                return 60.0
+            return 60.0
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(vsrv, "_wav_duration", side_effect=fake_duration), \
+                mock.patch.object(vsrv, "_tail_b64", return_value="QUJD"), \
+                mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
+                mock.patch.object(vsrv.subprocess, "run") as mock_run:
+            vsrv.jobs["mus_t"] = {"status": "queued"}
+            vsrv._run_music_chain_job("lofi", 60, "mus_t")
+        job = vsrv.jobs["mus_t"]
+        self.assertEqual(job["status"], "done")
+        self.assertTrue(len(prompts) >= 2)          # /music + минимум 1 continue
+        self.assertEqual(prompts[0], {"prompt": "lofi", "seconds": 30})
+        cont = [p for p in prompts if "audio_b64" in p]
+        self.assertEqual(cont[0]["audio_b64"], "QUJD")
+
+    def test_schema_300_and_continue(self):
+        tools = asyncio.run(vsrv.list_tools())
+        gen = {t.name: t for t in tools}["generate_music"]
+        self.assertEqual(gen.inputSchema["properties"]["seconds"]["maximum"], 300)
+        self.assertIn("continue_from", gen.inputSchema["properties"])
+
+    def test_continue_missing(self):
+        res = asyncio.run(vsrv.call_tool(
+            "generate_music", {"prompt": "x", "seconds": 60,
+                               "continue_from": "/no/a.wav"}))
+        self.assertIn("not found", res[0].text)
+
+
 class ForeignCheckTests(unittest.TestCase):
     """Чужие job_id идут через общий jobstore."""
 

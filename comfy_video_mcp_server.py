@@ -663,6 +663,78 @@ _PHASE_DESC = {
 }
 
 
+def _tail_b64(wav_path, tail_seconds=12):
+    """Последние tail_seconds секунд трека -> base64 (промпт для music_continue)."""
+    tail = wav_path + f".tail{tail_seconds}.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-sseof", f"-{tail_seconds}",
+         "-i", wav_path, "-vn", tail], check=True)
+    with open(tail, "rb") as fh:
+        data = fh.read()
+    os.remove(tail)
+    import base64
+    return base64.b64encode(data).decode()
+
+
+def _wav_duration(path):
+    return _video_duration(path) or 0.0
+
+
+def _run_music_chain_job(prompt, total_seconds, job_id, continue_from=None):
+    """Цельная мелодия длиннее 30 с: /music -> /music_continue по хвосту,
+    каждый ответ уже сшит с предыдущим куском. Итог подрезается до total."""
+    try:
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        cur = os.path.join(OUTPUT_DIR, f"music_{job_id}_p1.wav")
+        if continue_from:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i",
+                            continue_from, "-vn", cur], check=True)
+        else:
+            _post_audio("music", {"prompt": prompt, "seconds": min(30, total_seconds)},
+                        cur)
+        jobs[job_id]["done_part"] = _wav_duration(cur)
+        jobstore.put(job_id, {"status": "queued", "kind": "music_chain",
+                              "prompt": prompt, "part": 1})
+        part = 1
+        while _wav_duration(cur) < total_seconds - 0.5:
+            part += 1
+            nxt = os.path.join(OUTPUT_DIR, f"music_{job_id}_p{part}.wav")
+            _post_audio("music_continue",
+                        {"audio_b64": _tail_b64(cur, 12),
+                         "seconds": min(30, int(total_seconds - _wav_duration(cur)) + 2)},
+                        nxt)
+            # ответ сервиса = хвост-промпт + продолжение; склеиваем целиком
+            merged = os.path.join(OUTPUT_DIR, f"music_{job_id}_m{part}.wav")
+            lst = merged + ".list"
+            with open(lst, "w") as fh:
+                fh.write(f"file '{cur}'\nfile '{nxt}'\n")
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+                 "-i", lst, "-c", "copy", merged], check=True)
+            os.remove(lst)
+            os.remove(nxt)
+            old = cur
+            cur = merged
+            if old.endswith(f"music_{job_id}_p1.wav") is False and os.path.exists(old):
+                os.remove(old)
+            jobs[job_id]["done_part"] = _wav_duration(cur)
+            jobstore.put(job_id, {"status": "queued", "kind": "music_chain",
+                                  "prompt": prompt, "part": part})
+        # подрезка до точной длительности
+        if abs(_wav_duration(cur) - total_seconds) > 1.0:
+            trimmed = os.path.join(OUTPUT_DIR, f"music_{job_id}_final.wav")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", cur,
+                            "-t", str(total_seconds), "-c", "copy", trimmed],
+                           check=True)
+            cur = trimmed
+        jobs[job_id] = {"status": "done", "path": cur,
+                        "prompt": f"music chain {total_seconds}s"}
+        jobstore.put(job_id, jobs[job_id])
+    except Exception as e:
+        jobs[job_id] = {"status": "error", "error": str(e)}
+        jobstore.put(job_id, jobs[job_id])
+
+
 def _progress_note(job):
     seg = f", segment {job['segment']}/{job['segments']}" \
         if job.get("segments") and job["segments"] > 1 else ""
@@ -1324,14 +1396,20 @@ async def list_tools() -> list[Tool]:
                     "seconds": {
                         "type": "integer",
                         "minimum": 5,
-                        "maximum": 30,
-                        "description": "Duration of ONE generated part (MusicGen "
-                                       "limit 30 s). Default 15. For longer tracks: "
-                                       "call this tool several times and place the "
-                                       "parts with mix_audio at consecutive start "
-                                       "offsets (0, 30, 60...) — non-overlapping "
-                                       "layers join into one continuous track.",
+                        "maximum": 300,
+                        "description": "Target duration, up to 5 min. One MusicGen "
+                                       "part is ≤30 s; longer requests render "
+                                       "automatically as a chain of CONTINUATIONS "
+                                       "(each part keeps the tempo/harmony of the "
+                                       "previous — one coherent melody, not a medley) "
+                                       "and take ~1.5x realtime. Default 15.",
                         "default": 15,
+                    },
+                    "continue_from": {
+                        "type": "string",
+                        "description": "Optional path of a wav to CONTINUE: the new "
+                                       "music keeps the tempo/harmony/instrumentation "
+                                       "of this track (seconds counts its full length).",
                     },
                 },
                 "required": ["prompt"],
@@ -1622,17 +1700,40 @@ async def call_tool(name: str, arguments: dict) -> list:
 
     if name == "generate_music":
         prompt = arguments["prompt"]
-        seconds = max(5, min(int(arguments.get("seconds", 15)), 30))
+        seconds = max(5, min(int(arguments.get("seconds", 15)), 300))
+        continue_from = arguments.get("continue_from")
+        if continue_from and not os.path.isfile(continue_from):
+            return [TextContent(type="text",
+                    text=f"Continue source not found: {continue_from}")]
         out = os.path.join(OUTPUT_DIR, f"music_{time.strftime('%Y%m%d_%H%M%S')}.wav")
-        try:
-            out = await asyncio.to_thread(_post_audio, "music",
-                                          {"prompt": prompt, "seconds": seconds}, out)
-        except (RuntimeError, urllib.error.URLError, TimeoutError) as e:
-            return [TextContent(type="text", text=f"Music generation failed: {e}")]
-        dur = _video_duration(out)
-        dur_note = f" Duration: {dur:.1f} s." if dur else ""
+
+        if seconds <= 30 and not continue_from:
+            # одиночная генерация — синхронно, быстро
+            try:
+                out = await asyncio.to_thread(_post_audio, "music",
+                                              {"prompt": prompt, "seconds": seconds},
+                                              out)
+            except (RuntimeError, urllib.error.URLError, TimeoutError) as e:
+                return [TextContent(type="text", text=f"Music generation failed: {e}")]
+            dur = _video_duration(out)
+            return [TextContent(type="text",
+                    text=f"Audio ready: {out}"
+                         + (f" Duration: {dur:.1f} s." if dur else ""))]
+        # длинная мелодия: цепочка продолжений, двухфазный протокол
+        job_id = f"mus_{random.randint(0, 10**8)}"
+        jobs[job_id] = {"status": "queued"}
+        threading.Thread(target=_run_music_chain_job,
+                         args=(prompt, seconds, job_id, continue_from),
+                         daemon=True).start()
+        deadline = time.time() + FAST_WAIT
+        while time.time() < deadline:
+            await asyncio.sleep(POLL_INTERVAL)
+            if jobs[job_id]["status"] != "queued":
+                return _content_for_result(jobs[job_id])
+        part = jobs[job_id].get("done_part")
         return [TextContent(type="text",
-                text=f"Audio ready: {out}{dur_note}")]
+                text=f"Long music track is rendering (job_id={job_id}). "
+                     f"Call check_image with this job_id until 'Audio ready:'.")]
 
     if name == "convert_audio":
         path = arguments["path"]
