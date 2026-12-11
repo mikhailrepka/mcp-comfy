@@ -791,6 +791,48 @@ class TtsMusicTests(unittest.TestCase):
         self.assertTrue("boom" in res[0].text, res[0].text)
 
 
+class ForeignPhotoCheckTests(unittest.TestCase):
+    """check_image comfy-video получил ФОТО-задачу: инлайн-картинка по готовности,
+    прогресс без видео-фаз."""
+
+    def _rec(self, **kw):
+        base = {"status": "queued", "kind": "image", "path": "/tmp/x.png"}
+        base.update(kw)
+        return base
+
+    def test_photo_done_inline(self):
+        import base64 as b64
+        png = tempfile.mktemp(suffix=".png")
+        with open(png, "wb") as fh:
+            fh.write(b"\x89PNG fake")
+        try:
+            with mock.patch.object(vsrv.jobstore, "poll",
+                                   return_value=self._rec(status="done", path=png,
+                                                          seed=5)):
+                res = vsrv._foreign_check("j", wait=1)
+            self.assertEqual(res[0].type, "image")
+            self.assertEqual(b64.b64decode(res[0].data), b"\x89PNG fake")
+            self.assertIn("Image ready", res[1].text)
+        finally:
+            os.remove(png)
+
+    def test_photo_progress_no_phases(self):
+        with mock.patch.object(vsrv.jobstore, "poll",
+                               return_value=self._rec(
+                                   progress={"value": 5, "max": 8})):
+            res = vsrv._foreign_check("j", wait=1)
+        self.assertIn("5/8 steps", res[0].text)
+        self.assertNotIn("High-noise", res[0].text)   # фото-задача — без видео-фаз
+
+    def test_video_job_still_has_phases(self):
+        with mock.patch.object(vsrv.jobstore, "poll",
+                               return_value=self._rec(
+                                   kind="video", phase=2,
+                                   progress={"value": 1, "max": 2})):
+            res = vsrv._foreign_check("j", wait=1)
+        self.assertIn("Low-noise pass", res[0].text)
+
+
 class ForeignCheckTests(unittest.TestCase):
     """Чужие job_id идут через общий jobstore."""
 

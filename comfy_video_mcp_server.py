@@ -15,6 +15,7 @@ LM Studio ~60 с):
 Разрешение/формат задаются явно: модель ОБЯЗАНА спросить пользователя, если в
 промте не было формата (16:9 / 9:16) или качества (480p / 720p).
 """
+import base64
 import asyncio
 import json
 import os
@@ -28,7 +29,7 @@ import uuid
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import TextContent, Tool
+from mcp.types import ImageContent, TextContent, Tool
 
 import jobstore
 
@@ -692,28 +693,66 @@ def _content_for_result(job):
     return [TextContent(type="text", text=f"Video generation failed: {job['error']}")]
 
 
+_VIDEO_KINDS = ("video", "sfx", "lip_sync", "video_upscale", None)
+
+
 def _foreign_check(job_id, wait=20):
-    """check_image чужой задачи через общий jobstore — эквивалент родной проверки."""
+    """check_image чужой задачи через общий jobstore. Маршрутизатор LM Studio
+    может прислать сюда и ФОТО-задачу — тогда отвечаем как фото-сервер:
+    инлайн-картинка по готовности и прогресс без видео-фаз."""
     rec = jobstore.poll(job_id, wait=max(int(wait), 1))
     if rec is None:
         return [TextContent(type="text",
                 text=f"Unknown job_id: {job_id}. It may belong to a restarted session — "
                      f"start a new task.")]
-    if rec.get("status") == "done":
+    kind = rec.get("kind")
+    status = rec.get("status")
+    path = rec.get("path", "")
+
+    # --- не видео (фото/правки/3D): отвечаем в стиле фото-серверов ---
+    if kind not in _VIDEO_KINDS and not path.endswith((".mp4", ".flac", ".wav", ".m4a")):
+        if status == "done":
+            if os.path.isfile(path) and path.lower().endswith(
+                    (".png", ".jpg", ".jpeg", ".webp")):
+                mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg",
+                        "webp": "image/webp"}.get(path.rsplit(".", 1)[-1].lower(),
+                                                  "image/png")
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                seed_note = f"\nSeed: {rec.get('seed')}" if rec.get("seed") is not None else ""
+                return [ImageContent(type="image",
+                                     data=base64.b64encode(data).decode(),
+                                     mimeType=mime),
+                        TextContent(type="text",
+                                    text=f"Image ready: {path}{seed_note}")]
+            return [TextContent(type="text", text=f"Image ready: {path}")]
+        if status == "error":
+            return [TextContent(type="text", text=f"Task failed: {rec.get('error')}")]
+        pr = rec.get("progress")
+        prog = ""
+        if pr and pr.get("max"):
+            prog = f" Progress: {pr['value']}/{pr['max']} steps."
+        return [TextContent(type="text",
+                text=f"Still rendering (job_id={job_id}).{prog} Call check_image again.")]
+
+    # --- видео/аудио задачи ---
+    if status == "done":
         seg = f"\nSegments: {rec['segments']}" \
             if rec.get("segments", 1) > 1 else ""
+        item = "Audio ready" if path.endswith((".flac", ".wav", ".m4a")) \
+            else "Video ready"
         return [TextContent(type="text",
-                text=f"Video ready: {rec['path']}\nSeed: {rec.get('seed')}{seg}")]
-    if rec.get("status") == "error":
+                text=f"{item}: {path}\nSeed: {rec.get('seed')}{seg}")]
+    if status == "error":
         return [TextContent(type="text", text=f"Task failed: {rec.get('error')}")]
     pr = rec.get("progress")
-    phase = rec.get("phase", 1)
-    desc = _PHASE_DESC.get(phase, "")
+    phase = rec.get("phase")
     prog = ""
     if pr and pr.get("max"):
-        prog = (f" Progress: steps {pr['value']}/{pr['max']}"
-                + (f" — {desc}" if desc else "")
-                + f" (phase {phase}/2).")
+        prog = f" Progress: steps {pr['value']}/{pr['max']}"
+        if phase in _PHASE_DESC:
+            prog += f" — {_PHASE_DESC[phase]} (phase {phase}/2)"
+        prog += "."
     return [TextContent(type="text",
             text=f"Still rendering (job_id={job_id}).{prog} Call check_image again.")]
 
