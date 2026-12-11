@@ -7,6 +7,9 @@
 #                            # LM Studio: Developer -> MCP -> Restart
 #   ./comfy-mcp.sh doctor    # импорт-проверка каждого сервера (зависимости/ошибки)
 #
+# Аудио (tts / generate_music) — по SSH на PC, отдельного процесса нет, поэтому
+# команды restart-tts нет: status/doctor проверяют сам путь (SSH + audio_tools.py).
+#
 # Скрипт трекается в репо: src/installer/comfy-mcp.sh (+ .ps1 для Windows).
 #
 # Фон: LM Studio копит протухшие MCP-процессы (старые не умирают при
@@ -22,16 +25,36 @@ SERVERS="comfy_mcp_server.py edit_mcp_server.py upscale_mcp_server.py comfy_3d_m
 PC_URL=$(sed -n 's/^COMFY_PC_URL=//p' "$COMFY_DIR/local.env" 2>/dev/null)
 PC_URL=${PC_URL:-http://192.168.1.218:8188}
 
-AUDIO_URL=$(sed -n 's/^COMFY_AUDIO_URL=//p' "$COMFY_DIR/local.env" 2>/dev/null)
-AUDIO_URL=${AUDIO_URL:-$(echo "$PC_URL" | sed 's/:8188$/:8199/')}
+# Аудио (tts / generate_music) идёт не через HTTP-сервис, а по SSH: сервер
+# запускает на PC audio_tools.py и забирает wav по scp. Отдельного процесса
+# «TTS-сервиса» нет, поэтому и restart-tts нет — status/doctor проверяют сам путь.
+# Значения те же, что в comfy_video_mcp_server.py; local.env может переопределить.
+env_val() { sed -n "s/^$1=//p" "$COMFY_DIR/local.env" 2>/dev/null | tail -1; }
+SSH_TARGET=$(env_val COMFY_SSH_TARGET); SSH_TARGET=${SSH_TARGET:-Mike@192.168.1.218}
+SSH_KEY=$(env_val COMFY_SSH_KEY); SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519}
+PC_TTS_DIR=$(env_val COMFY_TTS_DIR); PC_TTS_DIR=${PC_TTS_DIR:-C:/Users/Mike/tts_models}
 
-audio_status() {
-  echo "=== Аудио-сервис ($AUDIO_URL)"
-  if curl -s --max-time 5 "$AUDIO_URL/health" >/dev/null 2>&1; then
-    echo "  доступен (tts / generate_music работают)"
-  else
-    echo "  НЕ ЗАПУЩЕН — tts и generate_music не работают (запуск на PC: python audio_tools.py serve)"
-  fi
+ssh_pc() {
+  ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=8 \
+      -o StrictHostKeyChecking=accept-new "$SSH_TARGET" "$@" 2>/dev/null
+}
+
+audio_check() {  # код возврата 0 = ок
+  win_dir=$(echo "$PC_TTS_DIR" | sed 's#/#\\#g')
+  out=$(ssh_pc "if exist \"$win_dir\\audio_tools.py\" (echo HAS_TOOLS) else (echo NO_TOOLS) & if exist \"$win_dir\\ref_voice.wav\" (echo HAS_REF) else (echo NO_REF) & if exist \"$win_dir\\f5-ru\" (echo HAS_F5) else (echo NO_F5) & if exist \"$win_dir\\musicgen-small\" (echo HAS_MG) else (echo NO_MG) & tasklist /fi \"imagename eq python.exe\" /fo csv /nh")
+  case "$out" in
+    *NO_TOOLS*) echo "  SSH ок, но нет $PC_TTS_DIR/audio_tools.py — tts и generate_music не работают"; return 1 ;;
+    *NO_REF*)  echo "  SSH ок, но нет ref_voice.wav (образец голоса) — клонирование не работает"; return 1 ;;
+    *NO_F5*|*NO_MG*) echo "  SSH ок, но нет папок моделей (f5-ru / musicgen-small)"; return 1 ;;
+    *HAS_TOOLS*) ;;
+    *) echo "  НЕ ДОСТУПЕН по SSH ($SSH_TARGET) — tts и generate_music не работают"
+       echo "  (PC включён? служба sshd запущена? ключ $SSH_KEY есть в authorized_keys на PC?)"
+       return 1 ;;
+  esac
+  echo "  ок по SSH ($SSH_TARGET): audio_tools.py + ref_voice + модели на месте"
+  busy=$(echo "$out" | grep -ci "python.exe")
+  [ "${busy:-0}" -gt 0 ] && echo "  на PC сейчас $busy процесс(а) python.exe (ComfyUI и/или идёт генерация аудио)"
+  return 0
 }
 
 ps_matches() {
@@ -82,7 +105,8 @@ print(f'  очередь: {len(q[\"queue_running\"])} running, {len(q[\"queue_pe
     echo "  НЕ ДОСТУПЕН (спит? ComfyUI запущен?)"
   fi
 
-  audio_status
+  echo; echo "=== Аудио на PC (SSH: $SSH_TARGET)"
+  audio_check || true
 }
 
 cmd_restart() {
@@ -156,13 +180,8 @@ PYEOF
   fi
 
   echo
-  echo "=== Аудио-сервис ($AUDIO_URL)"
-  if curl -s --max-time 5 "$AUDIO_URL/health" >/dev/null 2>&1; then
-    echo "  доступен (tts / generate_music работают)"
-  else
-    echo "  НЕ ЗАПУЩЕН — tts и generate_music не работают (запуск на PC: python audio_tools.py serve)"
-    fail=1
-  fi
+  echo "=== Аудио на PC (SSH: $SSH_TARGET)"
+  audio_check || fail=1
 
   echo
   echo "=== PC ($PC_URL)"

@@ -11,7 +11,7 @@
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование по текстовой инструкции (Qwen-Image edit), удаление фона, конвертация формата/качества |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | нейро-апскейл SeedVR2 |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), локально GLB → STL/OBJ/PLY, ремонт до watertight для печати |
-| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный, FLF2V), SeedVR2 AI-апскейл, LatentSync липсинк, TTS с клонированием голоса, MusicGen музыка, Stable Audio SFX, ffmpeg-склейка/конвертация — файлы в `~/comfy_images` |
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный, FLF2V), SeedVR2 AI-апскейл, LatentSync липсинк, TTS с клонированием голоса, MusicGen музыка, Stable Audio SFX, ffmpeg-склейка/конвертация — файлы в `~/comfy_images` |
 
 Протокол: рендерящий инструмент ставит задачу в очередь ComfyUI и быстро
 отвечает — `edit_image`, `remove_background` и `upscale_image` сразу возвращают
@@ -400,7 +400,9 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
   между вызовами). Сообщи об этом и создай задачу заново — ровно один раз.
 ```
 
-## Настройка машины ComfyUI для видео (comfy-video) — SeedVR2-модели: seedvr2_3b_fp8 (diffusion_models) + seedvr2_ema_vae_fp16 (vae), [Comfy-Org/SeedVR2](https://huggingface.co/Comfy-Org/SeedVR2)
+## Настройка машины ComfyUI для видео (comfy-video)
+
+Для апскейла нужны SeedVR2-модели: seedvr2_3b_fp8 (diffusion_models) + seedvr2_ema_vae_fp16 (vae), [Comfy-Org/SeedVR2](https://huggingface.co/Comfy-Org/SeedVR2).
 
 Видео-воркфлоу требует паки кастомных нод и ~19 ГБ моделей — один скрипт делает это на машине ComfyUI (запускать тем же python, что и ComfyUI):
 
@@ -410,17 +412,31 @@ python installer/comfy_bootstrap.py --comfy-dir "C:\...\ComfyUI"        # + --sa
 
 Он ставит паки нод (ComfyUI-GGUF, rgthree, KJNodes, WAS, VideoHelperSuite — через git; либо ComfyUI-Manager), скачивает модели (Wan 2.2 I2V Q4_K_M унеты, umt5-xxl Q6_K энкодер, wan VAE, Lightning LoRA, RIFE v4.26), патчит `nodes_frame_interpolation.py` под PyTorch 2.6 (weights_only). Докачивает после обрыва сети. Затем перезапусти ComfyUI и зарегистрируй MCP-серверы через `install.sh`/`install.ps1` как обычно. Точные требования — в таблице «Требования к ComfyUI» ниже.
 
+### Аудио на PC (tts / generate_music / generate_sfx)
+
+`tts` (клонирование голоса, F5-TTS) и `generate_music` (MusicGen) идут НЕ через ComfyUI
+и не через HTTP-сервис: сервер запускает `audio_tools.py` на PC **по SSH** и забирает wav
+по scp. На машине установки нужен SSH-доступ к PC (OpenSSH-сервер на PC, ключ в
+`authorized_keys`). Фонового аудио-процесса нет — запускать и перезапускать нечего.
+Настройки (env или `local.env`): `COMFY_SSH_TARGET` (по умолчанию `Mike@192.168.1.218`),
+`COMFY_SSH_KEY` (`~/.ssh/id_ed25519`), `COMFY_TTS_DIR` (`C:/Users/Mike/tts_models` — там
+лежат `audio_tools.py`, `ref_voice.wav`, папки моделей `f5-ru` и `musicgen-small`).
+Сам `audio_tools.py` живёт на PC и в репо не входит. `generate_sfx` — обычный воркфлоу
+ComfyUI (Stable Audio Open). `convert_audio` — локальный ffmpeg (m4a/wav/aac/mp3/flac).
+Музыка длиннее 30 с: цепочка — `generate_music(..., seconds<=30)`, затем
+`generate_music(continue_from=<результат>)`, части соединить через `concat`/`mix_audio`.
+
 ## Управление серверами на машине установки
 
 `installer/comfy-mcp.sh` (macOS/Linux) и `installer/comfy-mcp.ps1` (Windows) — status / restart / doctor для запущенных MCP-процессов:
 
 ```bash
-~/comfy-mcp/installer/comfy-mcp.sh status   # версия, процессы, mcp.json, PC, очередь
+~/comfy-mcp/installer/comfy-mcp.sh status   # версия, процессы, mcp.json, PC, очередь, аудио по SSH
 ~/comfy-mcp/installer/comfy-mcp.sh restart  # убить протухшие MCP-процессы (LM Studio поднимет новые)
 ~/comfy-mcp/installer/comfy-mcp.sh doctor   # импорт + MCP-регистрация + список инструментов + гигиена процессов + PC
 ```
 
-`doctor` завершается с ненулевым кодом при любой проблеме (упавший импорт, отсутствие MCP-регистрации, протухшие процессы, недоступный PC). Норма процессов: 5 на клиента (LM Studio, ZCode, VS Code — каждый держит свои копии).
+`doctor` завершается с ненулевым кодом при любой проблеме (упавший импорт, отсутствие MCP-регистрации, протухшие процессы, недоступный PC, сломанный аудио-путь по SSH). Норма процессов: 5 на клиента (LM Studio, ZCode, VS Code — каждый держит свои копии).
 
 ## Структура проекта
 

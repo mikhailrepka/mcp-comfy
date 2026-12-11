@@ -3,6 +3,31 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-11
+
+### Changed
+
+- **`comfy-video`: `tts` and `generate_music` rerouted from the HTTP audio
+  service (PC:8199) to SSH + CLI.** The server now runs `audio_tools.py json
+  --req` on the PC over SSH and fetches the wav with scp; no background audio
+  process on the PC any more (the old service was unreliable — hung and died).
+  Requires SSH key access to the PC. Settings: `COMFY_SSH_TARGET`,
+  `COMFY_SSH_KEY`, `COMFY_TTS_DIR` (env or `local.env`). The "wind noise"
+  instead of speech had two causes, both on the PC side: the default reference
+  was a synthetic tone and the default reference text was mojibake — fixed
+  there (real reference voice + UTF-8 text). Live-verified: TTS 12 s of speech
+  in 18 s, music 15 s in 29 s.
+- **`installer/comfy-mcp.sh`: audio check goes over SSH** instead of polling
+  the removed `:8199/health`. `status`/`doctor` now verify the real path
+  (SSH reachable, `audio_tools.py`, `ref_voice.wav`, model folders). No
+  `restart-tts` command: there is no process to restart.
+
+### Added
+
+- **`comfy-video`: `convert_audio`** — local ffmpeg audio conversion
+  (m4a/wav/aac/mp3/flac). `generate_music` accepts `continue_from` for coherent
+  music longer than 30 s.
+
 ## 2026-12-09 (later)
 
 ### Added

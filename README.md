@@ -12,7 +12,7 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase, FLF2V), SeedVR2 AI upscale, LatentSync lip sync, TTS with voice cloning, MusicGen music, Stable Audio SFX, ffmpeg concat/convert — files in `~/comfy_images` |
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase, FLF2V), SeedVR2 AI upscale, LatentSync lip sync, TTS with voice cloning, MusicGen music, Stable Audio SFX, ffmpeg concat/convert — files in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
 `edit_image`, `remove_background` and `upscale_image` immediately with a
@@ -505,6 +505,22 @@ models (Wan 2.2 I2V Q4_K_M unets, umt5-xxl Q6_K encoder, wan VAE, Lightning
 LoRAs, RIFE v4.26), patches `nodes_frame_interpolation.py` for PyTorch 2.6
 (weights_only). Resumable: rerun after a network break. Then restart ComfyUI
 and register the MCP servers with `install.sh`/`install.ps1` as usual.
+
+### Audio on the PC (tts / generate_music / generate_sfx)
+
+`tts` (F5-TTS voice cloning) and `generate_music` (MusicGen) do NOT go through
+ComfyUI or any HTTP service: the server runs `audio_tools.py` on the PC **over
+SSH** and fetches the wav with scp. Requirements on the install box: SSH key
+access to the PC (OpenSSH server running there, key in `authorized_keys`). There
+is no background audio process, so nothing to start or restart. Settings (env or
+`local.env`): `COMFY_SSH_TARGET` (default `Mike@192.168.1.218`), `COMFY_SSH_KEY`
+(default `~/.ssh/id_ed25519`), `COMFY_TTS_DIR` (default `C:/Users/Mike/tts_models`
+— must hold `audio_tools.py`, `ref_voice.wav`, model folders `f5-ru` and
+`musicgen-small`). `audio_tools.py` itself lives on the PC, not in this repo.
+`generate_sfx` is a normal ComfyUI workflow (Stable Audio Open). `convert_audio`
+is local ffmpeg (m4a/wav/aac/mp3/flac). Music longer than 30 s: chain —
+`generate_music(..., seconds<=30)`, then `generate_music(continue_from=<result>)`
+and `concat`/`mix_audio` the parts.
 The exact requirements are in the "Требования к ComfyUI" table below.
 
 ## Managing the servers on the install box
@@ -513,13 +529,14 @@ The exact requirements are in the "Требования к ComfyUI" table below.
 (Windows) — status / restart / doctor for the running MCP server processes:
 
 ```bash
-~/comfy-mcp/installer/comfy-mcp.sh status   # version, processes, mcp.json, PC, queue
+~/comfy-mcp/installer/comfy-mcp.sh status   # version, processes, mcp.json, PC, queue, audio over SSH
 ~/comfy-mcp/installer/comfy-mcp.sh restart  # kill stale MCP processes (LM Studio re-spawns them)
 ~/comfy-mcp/installer/comfy-mcp.sh doctor   # import + MCP registration + tools listing + process hygiene + PC
 ```
 
 `doctor` exits non-zero on any problem (failed import, missing MCP handler
-registration, stale processes, PC unreachable). Normal process count is 5 per
+registration, stale processes, PC unreachable, audio path over
+SSH broken). Normal process count is 5 per
 client (LM Studio, ZCode, VS Code each keep their own copies).
 
 ## Project structure
