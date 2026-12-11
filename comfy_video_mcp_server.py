@@ -875,6 +875,38 @@ def _mix_audio(tracks, out_path):
     return out_path
 
 
+_AUDIO_FORMATS = {
+    # формат: (ffmpeg-кодек args, расширение)
+    "mp3": (["-c:a", "libmp3lame", "-q:a"], ".mp3"),
+    "m4a": (["-c:a", "aac", "-b:a"], ".m4a"),
+    "aac": (["-c:a", "aac", "-b:a"], ".aac"),
+    "wav": (["-c:a", "pcm_s16le"], ".wav"),
+    "flac": (["-c:a", "flac"], ".flac"),
+    "ogg": (["-c:a", "libvorbis", "-q:a"], ".ogg"),
+}
+
+
+def _convert_audio(path, fmt, quality):
+    """ffmpeg-конвертация аудио; возвращает (новый_путь, заметка_качества)."""
+    if fmt is None:
+        return path, "unchanged (no target format given)"
+    fmt = fmt.lower()
+    if fmt not in _AUDIO_FORMATS:
+        return path, f"unsupported format: {fmt}"
+    codec_args, ext = _AUDIO_FORMATS[fmt]
+    out = os.path.splitext(path)[0] + f"_c{ext}"
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", path]
+    if fmt in ("mp3", "ogg"):
+        # quality 1-10 → VBR -q:a (меньше = лучше)
+        cmd += codec_args + [str(max(1, min(10, 11 - int(quality / 10))))]
+    elif fmt in ("m4a", "aac"):
+        # quality 30-100 → битрейт 96-320k
+        cmd += codec_args + [f"{max(96, min(320, int(quality * 3.2)))}k"]
+    cmd.append(out)
+    subprocess.run(cmd, check=True)
+    return out, f"{os.path.getsize(out) // 1024}KB"
+
+
 def _fmt_note(p):
     """"(WxH fps KB)" через ffprobe; tolerant при отсутствии ffprobe."""
     try:
@@ -1301,6 +1333,36 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="convert_audio",
+            description="Convert an audio file between formats with ffmpeg: mp3, m4a, "
+                        "aac, wav, flac, ogg. Result is saved next to the source with a "
+                        "_c suffix; the original stays untouched. Use when a tool or a "
+                        "player needs a different container/codec.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path of the source audio file.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["mp3", "m4a", "aac", "wav", "flac", "ogg"],
+                        "description": "Target format.",
+                    },
+                    "quality": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 100,
+                        "description": "Encoding quality 30-100 (higher = better). "
+                                       "Default 90.",
+                        "default": 90,
+                    },
+                },
+                "required": ["path", "format"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -1566,6 +1628,21 @@ async def call_tool(name: str, arguments: dict) -> list:
         dur_note = f" Duration: {dur:.1f} s." if dur else ""
         return [TextContent(type="text",
                 text=f"Audio ready: {out}{dur_note}")]
+
+    if name == "convert_audio":
+        path = arguments["path"]
+        if not os.path.isfile(path):
+            return [TextContent(type="text", text=f"File not found: {path}")]
+        try:
+            out, note = await asyncio.to_thread(
+                _convert_audio, path, arguments.get("format"),
+                int(arguments.get("quality", 90)))
+        except subprocess.CalledProcessError as e:
+            return [TextContent(type="text", text=f"ffmpeg failed: {e}")]
+        if out == path:
+            return [TextContent(type="text", text=f"{path}: {note}")]
+        return [TextContent(type="text",
+                text=f"Audio ready: {out} {_fmt_note(out)} (source: {path})")]
 
     if name == "add_audio":
         video, audio = arguments["video"], arguments["audio"]

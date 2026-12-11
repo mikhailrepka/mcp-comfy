@@ -170,7 +170,8 @@ class McpRegistrationTests(unittest.TestCase):
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
                           "add_audio", "upscale_video", "mix_audio", "lip_sync",
-                          "generate_sfx", "tts", "generate_music", "check_image"])
+                          "generate_sfx", "tts", "generate_music", "convert_audio",
+                          "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -831,6 +832,55 @@ class ForeignPhotoCheckTests(unittest.TestCase):
                                    progress={"value": 1, "max": 2})):
             res = vsrv._foreign_check("j", wait=1)
         self.assertIn("Low-noise pass", res[0].text)
+
+
+class ConvertAudioTests(unittest.TestCase):
+    """convert_audio: реальные конвертации wav -> mp3/m4a."""
+
+    def _make_wav(self):
+        f = tempfile.mktemp(suffix=".wav")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=0.5", f], check=True)
+        return f
+
+    def test_wav_to_mp3(self):
+        src = self._make_wav()
+        try:
+            res = asyncio.run(vsrv.call_tool(
+                "convert_audio", {"path": src, "format": "mp3"}))
+            self.assertIn("Audio ready", res[0].text)
+            out = res[0].text.split("Audio ready: ")[1].split(" ")[0]
+            self.assertTrue(out.endswith("_c.mp3"))
+            self.assertTrue(os.path.exists(out))
+        finally:
+            os.remove(src)
+            if os.path.exists(src.replace(".wav", "_c.mp3")):
+                os.remove(src.replace(".wav", "_c.mp3"))
+
+    def test_wav_to_m4a(self):
+        src = self._make_wav()
+        try:
+            res = asyncio.run(vsrv.call_tool(
+                "convert_audio", {"path": src, "format": "m4a"}))
+            out = res[0].text.split("Audio ready: ")[1].split(" ")[0]
+            self.assertTrue(out.endswith("_c.m4a"))
+        finally:
+            os.remove(src)
+            if os.path.exists(src.replace(".wav", "_c.m4a")):
+                os.remove(src.replace(".wav", "_c.m4a"))
+
+    def test_bad_format(self):
+        src = self._make_wav()
+        try:
+            res = asyncio.run(vsrv.call_tool(
+                "convert_audio", {"path": src, "format": "wma"}))
+            self.assertIn("unsupported format", res[0].text)
+        finally:
+            os.remove(src)
+
+    def test_tool_listed(self):
+        tools = asyncio.run(vsrv.list_tools())
+        self.assertIn("convert_audio", [t.name for t in tools])
 
 
 class ForeignCheckTests(unittest.TestCase):
