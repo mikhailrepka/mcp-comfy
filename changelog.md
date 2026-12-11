@@ -3,6 +3,29 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-12
+
+### Fixed
+
+- **`comfy-video`: `tts` now actually speaks.** Root cause of the "wind noise":
+  the Russian checkpoint on the PC (`tts_models/f5-ru`) was unusable — it produced
+  babble for both Russian and English with either vocoder. Everything else was
+  verified healthy by transcribing outputs with whisper (the official
+  `F5TTS_v1_Base` reproduced English text word-for-word with the same reference
+  samples). Replaced with the Russian fine-tune
+  `Misha24-10/F5-TTS_RUSSIAN` (`F5TTS_v1_Base_v4_winter/model_212000`), verified
+  through the production SSH path: Russian text transcribed back verbatim, with
+  both the user's own sample and the new default voice.
+- PC-side `audio_tools.py` (lives on the PC, not in the repo): the JSON mode read
+  `ref_audio` while the server sends `ref_audio_b64` (the sample was silently
+  dropped); the default reference pointed to a non-existent file. Both fixed;
+  default reference is now the configured voice sample with its exact transcript.
+
+### Changed
+
+- **`tts`: `speed` default 1.0 -> 0.9.** The default voice speaks fast; at 1.0 the
+  estimated duration is too short and the last words get cut off.
+
 ## 2026-12-11
 
 ### Changed

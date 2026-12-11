@@ -1408,7 +1408,7 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="tts",
             description="Speak text with a cloned voice (F5-TTS on the remote PC, "
-                        "Russian works). Returns a wav file synchronously (~5 s). Use "
+                        "Russian works). Returns a wav file synchronously (~5-20 s). Use "
                         "for a talking character: tts -> mix_audio -> add_audio -> "
                         "lip_sync. IMPORTANT: the speech must FIT the clip duration — "
                         "keep ~3-4 words per second of video, or make the video longer "
@@ -1435,8 +1435,10 @@ async def list_tools() -> list[Tool]:
                         "type": "number",
                         "minimum": 0.7,
                         "maximum": 1.5,
-                        "description": "Speech speed multiplier. Default 1.0.",
-                        "default": 1.0,
+                        "description": "Speech speed multiplier. Default 0.9 — the "
+                                       "default voice speaks fast and at 1.0 the last "
+                                       "words can be cut off; lower = slower and longer.",
+                        "default": 0.9,
                     },
                 },
                 "required": ["text"],
@@ -1744,7 +1746,7 @@ async def call_tool(name: str, arguments: dict) -> list:
         if ref_audio and not os.path.isfile(ref_audio):
             return [TextContent(type="text",
                     text=f"Ref audio not found: {ref_audio}")]
-        payload = {"text": text, "speed": float(arguments.get("speed", 1.0))}
+        payload = {"text": text, "speed": float(arguments.get("speed", 0.9))}
         if ref_audio:
             import base64
             with open(ref_audio, "rb") as fh:

@@ -421,7 +421,14 @@ python installer/comfy_bootstrap.py --comfy-dir "C:\...\ComfyUI"        # + --sa
 Настройки (env или `local.env`): `COMFY_SSH_TARGET` (по умолчанию `Mike@192.168.1.218`),
 `COMFY_SSH_KEY` (`~/.ssh/id_ed25519`), `COMFY_TTS_DIR` (`C:/Users/Mike/tts_models` — там
 лежат `audio_tools.py`, `ref_voice.wav`, папки моделей `f5-ru` и `musicgen-small`).
-Сам `audio_tools.py` живёт на PC и в репо не входит. `generate_sfx` — обычный воркфлоу
+Сам `audio_tools.py` живёт на PC и в репо не входит.
+
+Модель TTS — русскоязычный файнтюн [Misha24-10/F5-TTS_RUSSIAN](https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN)
+(`F5TTS_v1_Base_v4_winter/model_212000.safetensors` + её `vocab.txt`; та же архитектура и
+vocos-спектр, что у официальной `F5TTS_v1_Base`, которая знает только английский и для
+русского не годится). Образец голоса нужно передавать вместе с ТОЧНЫМ транскриптом
+(`ref_text`); голос по умолчанию говорит быстро, поэтому `speed` по умолчанию 0.9
+(на 1.0 могут пропадать последние слова). `generate_sfx` — обычный воркфлоу
 ComfyUI (Stable Audio Open). `convert_audio` — локальный ffmpeg (m4a/wav/aac/mp3/flac).
 Музыка длиннее 30 с: цепочка — `generate_music(..., seconds<=30)`, затем
 `generate_music(continue_from=<результат>)`, части соединить через `concat`/`mix_audio`.

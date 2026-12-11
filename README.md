@@ -517,6 +517,13 @@ is no background audio process, so nothing to start or restart. Settings (env or
 (default `~/.ssh/id_ed25519`), `COMFY_TTS_DIR` (default `C:/Users/Mike/tts_models`
 — must hold `audio_tools.py`, `ref_voice.wav`, model folders `f5-ru` and
 `musicgen-small`). `audio_tools.py` itself lives on the PC, not in this repo.
+
+The TTS model is the Russian fine-tune [Misha24-10/F5-TTS_RUSSIAN](https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN)
+(`F5TTS_v1_Base_v4_winter/model_212000.safetensors` + its `vocab.txt`; same architecture
+and vocos mel as the official `F5TTS_v1_Base`, which is English-only and cannot be used
+for Russian). A reference sample must come with its EXACT transcript (`ref_text`); the
+default voice is a fast speaker, so `speed` defaults to 0.9 (at 1.0 the last words may be
+cut off).
 `generate_sfx` is a normal ComfyUI workflow (Stable Audio Open). `convert_audio`
 is local ffmpeg (m4a/wav/aac/mp3/flac). Music longer than 30 s: chain —
 `generate_music(..., seconds<=30)`, then `generate_music(continue_from=<result>)`
