@@ -515,7 +515,7 @@ access to the PC (OpenSSH server running there, key in `authorized_keys`). There
 is no background audio process, so nothing to start or restart. Settings (env or
 `local.env`): `COMFY_SSH_TARGET` (default `Mike@192.168.1.218`), `COMFY_SSH_KEY`
 (default `~/.ssh/id_ed25519`), `COMFY_TTS_DIR` (default `C:/Users/Mike/tts_models`
-— must hold `audio_tools.py`, `ref_voice.wav`, model folders `f5-ru` and
+— must hold `audio_tools.py`, voice sample `ghost_ref.wav` (+ `ghost_ref.txt`), model folders `f5ru_v4` and
 `musicgen-small`). `audio_tools.py` itself lives on the PC, not in this repo.
 
 The TTS model is the Russian fine-tune [Misha24-10/F5-TTS_RUSSIAN](https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN)

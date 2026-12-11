@@ -420,7 +420,8 @@ python installer/comfy_bootstrap.py --comfy-dir "C:\...\ComfyUI"        # + --sa
 `authorized_keys`). Фонового аудио-процесса нет — запускать и перезапускать нечего.
 Настройки (env или `local.env`): `COMFY_SSH_TARGET` (по умолчанию `Mike@192.168.1.218`),
 `COMFY_SSH_KEY` (`~/.ssh/id_ed25519`), `COMFY_TTS_DIR` (`C:/Users/Mike/tts_models` — там
-лежат `audio_tools.py`, `ref_voice.wav`, папки моделей `f5-ru` и `musicgen-small`).
+лежат `audio_tools.py`, образец голоса `ghost_ref.wav` (+ `ghost_ref.txt`), папки моделей
+`f5ru_v4` и `musicgen-small`).
 Сам `audio_tools.py` живёт на PC и в репо не входит.
 
 Модель TTS — русскоязычный файнтюн [Misha24-10/F5-TTS_RUSSIAN](https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN)

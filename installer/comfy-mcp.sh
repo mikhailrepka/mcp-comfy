@@ -41,17 +41,18 @@ ssh_pc() {
 
 audio_check() {  # код возврата 0 = ок
   win_dir=$(echo "$PC_TTS_DIR" | sed 's#/#\\#g')
-  out=$(ssh_pc "if exist \"$win_dir\\audio_tools.py\" (echo HAS_TOOLS) else (echo NO_TOOLS) & if exist \"$win_dir\\ref_voice.wav\" (echo HAS_REF) else (echo NO_REF) & if exist \"$win_dir\\f5-ru\" (echo HAS_F5) else (echo NO_F5) & if exist \"$win_dir\\musicgen-small\" (echo HAS_MG) else (echo NO_MG) & tasklist /fi \"imagename eq python.exe\" /fo csv /nh")
+  # папки — с завершающей «\»: иначе "f5-ru" совпадёт и с f5-ru-bad
+  out=$(ssh_pc "if exist \"$win_dir\\audio_tools.py\" (echo HAS_TOOLS) else (echo NO_TOOLS) & if exist \"$win_dir\\ghost_ref.wav\" (echo HAS_REF) else (echo NO_REF) & if exist \"$win_dir\\f5ru_v4\\\" (echo HAS_F5) else (echo NO_F5) & if exist \"$win_dir\\musicgen-small\\\" (echo HAS_MG) else (echo NO_MG) & tasklist /fi \"imagename eq python.exe\" /fo csv /nh")
   case "$out" in
     *NO_TOOLS*) echo "  SSH ок, но нет $PC_TTS_DIR/audio_tools.py — tts и generate_music не работают"; return 1 ;;
-    *NO_REF*)  echo "  SSH ок, но нет ref_voice.wav (образец голоса) — клонирование не работает"; return 1 ;;
-    *NO_F5*|*NO_MG*) echo "  SSH ок, но нет папок моделей (f5-ru / musicgen-small)"; return 1 ;;
+    *NO_REF*)  echo "  SSH ок, но нет ghost_ref.wav (образец голоса по умолчанию) — tts без ref_audio не работает"; return 1 ;;
+    *NO_F5*|*NO_MG*) echo "  SSH ок, но нет папок моделей (f5ru_v4 / musicgen-small)"; return 1 ;;
     *HAS_TOOLS*) ;;
     *) echo "  НЕ ДОСТУПЕН по SSH ($SSH_TARGET) — tts и generate_music не работают"
-       echo "  (PC включён? служба sshd запущена? ключ $SSH_KEY есть в authorized_keys на PC?)"
+       echo "  (PC включён? служба sshd запущен? ключ $SSH_KEY есть в authorized_keys на PC?)"
        return 1 ;;
   esac
-  echo "  ок по SSH ($SSH_TARGET): audio_tools.py + ref_voice + модели на месте"
+  echo "  ок по SSH ($SSH_TARGET): audio_tools.py + образец голоса + модели (f5ru_v4, musicgen) на месте"
   busy=$(echo "$out" | grep -ci "python.exe")
   [ "${busy:-0}" -gt 0 ] && echo "  на PC сейчас $busy процесс(а) python.exe (ComfyUI и/или идёт генерация аудио)"
   return 0
