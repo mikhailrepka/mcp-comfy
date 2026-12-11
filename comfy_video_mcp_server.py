@@ -23,6 +23,7 @@ import random
 import threading
 import time
 import subprocess
+import tempfile
 import urllib.parse
 import urllib.request
 import uuid
@@ -557,6 +558,68 @@ def _run_upscale_job(video_path, multiplier, job_id):
         jobstore.put(job_id, jobs[job_id])
 
 
+SSH_TARGET = os.environ.get("COMFY_SSH_TARGET", "Mike@192.168.1.218")
+SSH_KEY = os.path.expanduser(os.environ.get(
+    "COMFY_SSH_KEY", "~/.ssh/id_ed25519"))
+PC_TTS_DIR = os.environ.get("COMFY_TTS_DIR", "C:/Users/Mike/tts_models")
+
+
+def _ssh_run(cmd, timeout=300):
+    r = subprocess.run(
+        ["ssh", "-i", SSH_KEY, "-o", "ConnectTimeout=15",
+         "-o", "StrictHostKeyChecking=accept-new", SSH_TARGET, cmd],
+        capture_output=True, text=True, timeout=timeout, errors="replace")
+    if r.returncode != 0:
+        raise RuntimeError(f"PC command failed: {r.stderr[-300:]}")
+    return r.stdout
+
+
+def _scp_put(local, pc_path):
+    """Локальный файл -> PC (хост добавляется к PC-пути автоматически)."""
+    if SSH_TARGET not in pc_path:
+        pc_path = f"{SSH_TARGET}:{pc_path}"
+    subprocess.run(
+        ["scp", "-i", SSH_KEY, "-o", "ConnectTimeout=15",
+         "-o", "StrictHostKeyChecking=accept-new", local, pc_path],
+        check=True, timeout=300)
+
+
+def _scp_get(pc_path, local):
+    """PC-файл -> локальный (хост добавляется к PC-пути)."""
+    if SSH_TARGET not in pc_path:
+        pc_path = f"{SSH_TARGET}:{pc_path}"
+    subprocess.run(
+        ["scp", "-i", SSH_KEY, "-o", "ConnectTimeout=15",
+         "-o", "StrictHostKeyChecking=accept-new", pc_path, local],
+        check=True, timeout=300)
+
+
+def _pc_audio(mode, params, out_name):
+    """Генерация аудио на PC по SSH: req JSON -> audio_tools.py json -> wav.
+    Синхронно; работает без ComfyUI и без HTTP-сервиса."""
+    rid = uuid.uuid4().hex[:10]
+    pc_req = f"{PC_TTS_DIR}/req_{rid}.json"
+    pc_out = f"{PC_TTS_DIR}/out_{rid}.wav"
+    req_path = os.path.join(tempfile.gettempdir(), f"audio_req_{rid}.json")
+    with open(req_path, "w", encoding="utf-8") as fh:
+        json.dump({"mode": mode, "out": pc_out, **params}, fh,
+                  ensure_ascii=False)
+    _scp_put(req_path, pc_req)
+    py = PC_TTS_DIR.replace("/Mike/", "/Mike/AppData/Local/Comfy-Desktop/"
+                            "ComfyUI-Installs/ComfyUI/ComfyUI/.venv/Scripts/") \
+        if False else ("C:/Users/Mike/AppData/Local/Comfy-Desktop/"
+                       "ComfyUI-Installs/ComfyUI/ComfyUI/.venv/Scripts/python.exe")
+    _ssh_run(f'"{py}" "{PC_TTS_DIR}/audio_tools.py" json --req "{pc_req}"',
+             timeout=600)
+    local = os.path.join(OUTPUT_DIR, out_name)
+    _scp_get(pc_out, local)
+    try:
+        os.remove(req_path)
+    except OSError:
+        pass
+    return local
+
+
 def _post_audio(endpoint, payload, out_path):
     """POST JSON на audio_tools-сервис PC, ответ (wav-байты) -> файл."""
     req = urllib.request.Request(
@@ -690,8 +753,9 @@ def _run_music_chain_job(prompt, total_seconds, job_id, continue_from=None):
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i",
                             continue_from, "-vn", cur], check=True)
         else:
-            _post_audio("music", {"prompt": prompt, "seconds": min(30, total_seconds)},
-                        cur)
+            _pc_audio("music", {"prompt": prompt,
+                                "seconds": min(30, total_seconds)},
+                      os.path.basename(cur))
         jobs[job_id]["done_part"] = _wav_duration(cur)
         jobstore.put(job_id, {"status": "queued", "kind": "music_chain",
                               "prompt": prompt, "part": 1})
@@ -699,10 +763,10 @@ def _run_music_chain_job(prompt, total_seconds, job_id, continue_from=None):
         while _wav_duration(cur) < total_seconds - 0.5:
             part += 1
             nxt = os.path.join(OUTPUT_DIR, f"music_{job_id}_p{part}.wav")
-            _post_audio("music_continue",
-                        {"audio_b64": _tail_b64(cur, 12),
-                         "seconds": min(30, int(total_seconds - _wav_duration(cur)) + 2)},
-                        nxt)
+            _pc_audio("music_continue",
+                      {"audio_b64": _tail_b64(cur, 12),
+                       "seconds": min(30, int(total_seconds - _wav_duration(cur)) + 2)},
+                      os.path.basename(nxt))
             # ответ сервиса = хвост-промпт + продолжение; склеиваем целиком
             merged = os.path.join(OUTPUT_DIR, f"music_{job_id}_m{part}.wav")
             lst = merged + ".list"
@@ -1689,8 +1753,9 @@ async def call_tool(name: str, arguments: dict) -> list:
             payload["ref_text"] = arguments["ref_text"]
         out = os.path.join(OUTPUT_DIR, f"tts_{time.strftime('%Y%m%d_%H%M%S')}.wav")
         try:
-            out = await asyncio.to_thread(_post_audio, "tts", payload, out)
-        except (RuntimeError, urllib.error.URLError, TimeoutError) as e:
+            out = await asyncio.to_thread(_pc_audio, "tts", payload,
+                                          os.path.basename(out))
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
             return [TextContent(type="text", text=f"TTS failed: {e}")]
         dur = _video_duration(out)
         dur_note = f" Duration: {dur:.1f} s." if dur else ""
@@ -1710,10 +1775,10 @@ async def call_tool(name: str, arguments: dict) -> list:
         if seconds <= 30 and not continue_from:
             # одиночная генерация — синхронно, быстро
             try:
-                out = await asyncio.to_thread(_post_audio, "music",
+                out = await asyncio.to_thread(_pc_audio, "music",
                                               {"prompt": prompt, "seconds": seconds},
-                                              out)
-            except (RuntimeError, urllib.error.URLError, TimeoutError) as e:
+                                              os.path.basename(out))
+            except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
                 return [TextContent(type="text", text=f"Music generation failed: {e}")]
             dur = _video_duration(out)
             return [TextContent(type="text",

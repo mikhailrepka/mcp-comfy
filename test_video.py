@@ -713,36 +713,36 @@ class TtsMusicTests(unittest.TestCase):
     def test_tts_posts_json_and_saves(self):
         captured = []
 
-        def fake_urlopen(req, timeout=None):
-            captured.append((getattr(req, "full_url", req),
-                             json.loads(req.data.decode())))
-            return self.FakeResp(b"RIFF0000WAVEfmt ")
+        def fake_pc(mode, params, out_name):
+            captured.append((mode, params, out_name))
+            open(out_name, "wb").write(b"RIFF")
+            return out_name
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
-                mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+        with mock.patch.object(vsrv, "_pc_audio", side_effect=fake_pc), \
                 mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
             res = asyncio.run(vsrv.call_tool(
                 "tts", {"text": "привет", "speed": 1.2}))
         self.assertIn("Audio ready", res[0].text)
-        url, payload = captured[0]
-        self.assertTrue(url.startswith("http://pc:8199/tts"))
+        mode, payload, out_name = captured[0]
+        self.assertEqual(mode, "tts")
         self.assertEqual(payload["text"], "привет")
         self.assertEqual(payload["speed"], 1.2)
         self.assertNotIn("ref_audio_b64", payload)
+        self.assertTrue(out_name.startswith("tts_"))
 
     def test_tts_ref_audio_b64(self):
         captured = []
 
-        def fake_urlopen(req, timeout=None):
-            captured.append(json.loads(req.data.decode()))
-            return self.FakeResp(b"RIFF")
+        def fake_pc(mode, params, out_name):
+            captured.append(params)
+            open(out_name, "wb").write(b"RIFF")
+            return out_name
 
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as fh:
             fh.write(b"RIFF0000")
             path = fh.name
         try:
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
-                    mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+            with mock.patch.object(vsrv, "_pc_audio", side_effect=fake_pc), \
                     mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
                 import base64 as b64
                 res = asyncio.run(vsrv.call_tool(
@@ -762,30 +762,26 @@ class TtsMusicTests(unittest.TestCase):
     def test_music_posts(self):
         captured = []
 
-        def fake_urlopen(req, timeout=None):
-            captured.append((getattr(req, "full_url", req),
-                             json.loads(req.data.decode())))
-            return self.FakeResp(b"RIFF")
+        def fake_pc(mode, params, out_name):
+            captured.append((mode, params))
+            open(out_name, "wb").write(b"RIFF")
+            return out_name
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
-                mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+        with mock.patch.object(vsrv, "_pc_audio", side_effect=fake_pc), \
                 mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
             res = asyncio.run(vsrv.call_tool(
                 "generate_music", {"prompt": "lofi", "seconds": 15}))
         self.assertIn("Audio ready", res[0].text)
-        url, payload = captured[0]
-        self.assertTrue(url.endswith("/music"))
+        mode, payload = captured[0]
+        self.assertEqual(mode, "music")
         self.assertEqual(payload, {"prompt": "lofi", "seconds": 15})
 
     def test_music_service_error(self):
         class Err(io.BytesIO):
             pass
-        import urllib.error
-        def fake_urlopen(req, timeout=None):
-            raise urllib.error.HTTPError(req.full_url, 500,
-                                         "{}", {}, io.BytesIO(b'{"error": "boom"}'))
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
-                mock.patch.object(vsrv, "AUDIO_URL", "http://pc:8199"), \
+        def fake_pc(mode, params, out_name):
+            raise RuntimeError("PC command failed: boom")
+        with mock.patch.object(vsrv, "_pc_audio", side_effect=fake_pc), \
                 mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"):
             res = asyncio.run(vsrv.call_tool(
                 "generate_music", {"prompt": "x", "seconds": 10}))
@@ -889,17 +885,11 @@ class MusicChainTests(unittest.TestCase):
     def test_chain_60s(self):
         prompts = []
 
-        from test_video import TtsMusicTests
-        fake = TtsMusicTests.FakeResp
-        def fake_urlopen(req, timeout=None):
-            url = getattr(req, "full_url", req)
-            if "/music_continue" in url:
-                prompts.append(json.loads(req.data.decode()))
-                return fake(b"RIFF")
-            if "/music" in url:
-                prompts.append(json.loads(req.data.decode()))
-                return fake(b"RIFF")
-            raise AssertionError("unexpected url " + url)
+        def fake_pc(mode, params, out_name):
+            prompts.append({"mode": mode, **params})
+            p = os.path.join("/tmp", out_name)
+            open(p, "wb").write(b"RIFF")
+            return p
 
         # длительности: p1=20с, после p2=48с >= 60-0.5? нет -> ещё шаг; упростим:
         # сервис возвращает "хвост+продолжение", эмулируем рост: mock ffprobe
@@ -914,7 +904,7 @@ class MusicChainTests(unittest.TestCase):
                 return 60.0
             return 60.0
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+        with mock.patch.object(vsrv, "_pc_audio", side_effect=fake_pc), \
                 mock.patch.object(vsrv, "_wav_duration", side_effect=fake_duration), \
                 mock.patch.object(vsrv, "_tail_b64", return_value="QUJD"), \
                 mock.patch.object(vsrv, "OUTPUT_DIR", "/tmp"), \
@@ -924,8 +914,9 @@ class MusicChainTests(unittest.TestCase):
         job = vsrv.jobs["mus_t"]
         self.assertEqual(job["status"], "done")
         self.assertTrue(len(prompts) >= 2)          # /music + минимум 1 continue
-        self.assertEqual(prompts[0], {"prompt": "lofi", "seconds": 30})
-        cont = [p for p in prompts if "audio_b64" in p]
+        self.assertEqual(prompts[0]["mode"], "music")
+        self.assertEqual(prompts[0]["seconds"], 30)
+        cont = [p for p in prompts if p["mode"] == "music_continue"]
         self.assertEqual(cont[0]["audio_b64"], "QUJD")
 
     def test_schema_300_and_continue(self):
