@@ -12,3 +12,6 @@ auth.json
 bot.env
 *.env
 !*.env.example
+music_*.wav
+tts_*.wav
+*.flac
