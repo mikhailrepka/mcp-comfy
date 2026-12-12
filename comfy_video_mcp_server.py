@@ -1734,6 +1734,44 @@ def _whisper_json(path, language=None):
             "language": (obj.get("result") or {}).get("language")}
 
 
+def _tighten_ref(src):
+    """Образец голоса перед F5: убрать тишину по краям, паузы внутри укоротить
+    до ~0.35 с. F5 копирует ритм образца — образец «две трети пауз» даёт такую же
+    разреженную и затянутую речь. Слова не трогаются, транскрипт остаётся верным.
+    Возвращает путь к временному wav."""
+    tmp = os.path.join(tempfile.gettempdir(), f"voice_ref_{uuid.uuid4().hex[:8]}.wav")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn",
+                    "-af", "silenceremove=start_periods=1:start_silence=0.08:"
+                           "start_threshold=-35dB,areverse,"
+                           "silenceremove=start_periods=1:start_silence=0.12:"
+                           "start_threshold=-35dB,areverse,"
+                           "silenceremove=stop_periods=-1:stop_duration=0.35:"
+                           "stop_silence=0.15:stop_threshold=-35dB",
+                    "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", tmp],
+                   check=True, capture_output=True)
+    return tmp
+
+
+def _trim_silence(path):
+    """Обрезать тишину в начале/конце готовой озвучки (in place, ffmpeg)."""
+    if not os.path.isfile(path):
+        return
+    tmp = path + ".trim.wav"
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-af",
+         "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,"
+         "areverse,silenceremove=start_periods=1:start_silence=0.15:"
+         "start_threshold=-45dB,areverse", tmp],
+        capture_output=True)
+    if r.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
+        os.replace(tmp, path)
+    else:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _has_words(text):
     """Есть ли в транскрипте буквы или цифры (не только «.»/«…»)."""
     return bool(re.search(r"[^\W_]", text or "", re.UNICODE))
@@ -2155,7 +2193,7 @@ async def call_tool(name: str, arguments: dict) -> list:
         voice_text = None
         voice = arguments.get("voice")
         if voice:
-            hit = [v for v in _list_voices() if v["name"] == _voice_name(voice)]
+            hit = [v for v in _list_voices() if _voice_name(v["name"]) == _voice_name(voice)]
             if not hit:
                 have = ", ".join(v["name"] for v in _list_voices()) or "(none)"
                 return [TextContent(type="text",
@@ -2165,11 +2203,36 @@ async def call_tool(name: str, arguments: dict) -> list:
         if ref_audio and not os.path.isfile(ref_audio):
             return [TextContent(type="text",
                     text=f"Ref audio not found: {ref_audio}")]
+        notes = []
+        if ref_audio and not (arguments.get("ref_text") or voice_text):
+            # образец без транскрипта — транскрибируем локально (без точного
+            # ref_text F5 выдаёт бессвязную речь)
+            try:
+                voice_text = (await asyncio.to_thread(_whisper_file, ref_audio))["text"]
+                if not _has_words(voice_text):
+                    return [TextContent(type="text",
+                            text="No speech recognized in the voice sample.")]
+                notes.append(f'ref_text (auto): "{voice_text}"')
+            except (RuntimeError, subprocess.CalledProcessError) as e:
+                return [TextContent(type="text",
+                        text=f"Voice sample transcription failed: {e}. "
+                             f"Pass ref_text explicitly.")]
         payload = {"text": text, "speed": float(arguments.get("speed", 0.9))}
         if ref_audio:
             import base64
-            with open(ref_audio, "rb") as fh:
-                payload["ref_audio_b64"] = base64.b64encode(fh.read()).decode()
+            try:
+                tight = await asyncio.to_thread(_tighten_ref, ref_audio)
+            except subprocess.CalledProcessError:
+                tight = ref_audio
+            try:
+                with open(tight, "rb") as fh:
+                    payload["ref_audio_b64"] = base64.b64encode(fh.read()).decode()
+            finally:
+                if tight != ref_audio:
+                    try:
+                        os.remove(tight)
+                    except OSError:
+                        pass
         if arguments.get("ref_text") or voice_text:
             payload["ref_text"] = arguments.get("ref_text") or voice_text
         out = os.path.join(OUTPUT_DIR, f"tts_{time.strftime('%Y%m%d_%H%M%S')}.wav")
@@ -2178,10 +2241,13 @@ async def call_tool(name: str, arguments: dict) -> list:
                                           os.path.basename(out))
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
             return [TextContent(type="text", text=f"TTS failed: {e}")]
+        await asyncio.to_thread(_trim_silence, out)
         dur = _video_duration(out)
         dur_note = f" Duration: {dur:.1f} s." if dur else ""
         return [TextContent(type="text",
-                text=f"Audio ready: {out}{dur_note} Fit it into the clip duration "
+                text=f"Audio ready: {out}{dur_note}"
+                     + (" " + " ".join(notes) if notes else "") +
+                     " Fit it into the clip duration "
                      f"(make the video longer via seconds or shorten the text).")]
 
     if name == "generate_music":

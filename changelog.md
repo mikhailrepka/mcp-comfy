@@ -3,6 +3,23 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-12 (voices follow-up)
+
+### Fixed
+
+- **`tts(voice=...)` never matched names containing `-`** (e.g. `mike-r-1`): the lookup
+  normalized only the query (`-` to `_`), not the saved names — "not found" while listing
+  the same name as saved. Both sides are normalized now.
+- **Sparse voice samples produced sparse, stretched speech.** F5-TTS copies the rhythm
+  of the reference: a sample that is two-thirds pauses (2.8 s of speech in 8.7 s) gave
+  17.8 s for a 12-word line with 10 s of silence up front. `tts` now tightens every
+  local reference before sending it (edge silence removed, internal pauses capped at
+  ~0.35 s; words untouched) and trims leading/trailing silence from the result. Same
+  sample, same line: 6.5 s, transcribed back verbatim.
+- **`tts(ref_audio=...)` without `ref_text`** used the PC's default transcript (written
+  for a different voice). The sample is now transcribed locally with whisper and the
+  auto text is reported back in the reply.
+
 ## 2026-12-12 (later)
 
 ### Added

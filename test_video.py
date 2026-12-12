@@ -846,6 +846,12 @@ class VoicesTests(unittest.TestCase):
                         "-ac", "1", os.path.join(d, "joe.wav")], check=True)
         with open(os.path.join(d, "joe.txt"), "w", encoding="utf-8") as fh:
             fh.write("Привет, как дела.\n")
+        # имя с дефисом — как у реальных референсов пользователя (mike-r-1)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1", "-ar", "24000",
+                        "-ac", "1", os.path.join(d, "mike-r-1.wav")], check=True)
+        with open(os.path.join(d, "mike-r-1.txt"), "w", encoding="utf-8") as fh:
+            fh.write("Привет, как дела.\n")
         # wav без транскрипта в список не попадает
         with open(os.path.join(d, "orphan.wav"), "wb") as fh:
             fh.write(b"RIFF")
@@ -877,6 +883,66 @@ class VoicesTests(unittest.TestCase):
         self.assertTrue(cap["ref_audio_b64"].startswith("UklGR"))     # RIFF в base64
         self.assertEqual(cap["ref_text"], "Привет, как дела.")
         self.assertEqual(cap["speed"], 0.9)
+
+    def test_tts_voice_name_with_dash_regression(self):
+        """2026-12-12: поиск нормализовал '-' в '_' только у запроса — имя
+        'mike-r-1' из list_voices «не находилось»."""
+        cap = {}
+        with mock.patch.object(vsrv, "_pc_audio", lambda m, p, o: cap.update(p) or o), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 1.0):
+            res = self._call("tts", {"voice": "mike-r-1", "text": "x"})
+        self.assertTrue(res[0].text.startswith("Audio ready"), res[0].text)
+        self.assertEqual(cap["ref_text"], "Привет, как дела.")
+
+    def test_tts_ref_audio_without_ref_text_is_transcribed(self):
+        cap = {}
+        fake_w = mock.Mock(return_value={"text": "Само распознанный текст",
+                                         "segments": [], "language": "ru"})
+        with mock.patch.object(vsrv, "_pc_audio", lambda m, p, o: cap.update(p) or o), \
+             mock.patch.object(vsrv, "_whisper_file", fake_w), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 1.0):
+            res = self._call("tts", {"ref_audio": os.path.join(self.tmp.name, "joe.wav"),
+                                     "text": "Раз два"})
+        self.assertTrue(res[0].text.startswith("Audio ready"), res[0].text)
+        self.assertEqual(cap["ref_text"], "Само распознанный текст")
+        self.assertIn('ref_text (auto)', res[0].text)
+        self.assertTrue(cap["ref_audio_b64"].startswith("UklGR"))
+
+    def test_tts_ref_audio_explicit_ref_text_skips_whisper(self):
+        fake_w = mock.Mock()
+        with mock.patch.object(vsrv, "_pc_audio", lambda m, p, o: o), \
+             mock.patch.object(vsrv, "_whisper_file", fake_w), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 1.0):
+            self._call("tts", {"ref_audio": os.path.join(self.tmp.name, "joe.wav"),
+                               "ref_text": "Явный текст", "text": "x"})
+        fake_w.assert_not_called()
+
+    def test_tighten_ref_shortens_pauses_only(self):
+        # 1 с тона, 2 с тишины, 1 с тона -> пауза схлопывается, оба тона на месте
+        src = os.path.join(self.tmp.name, "gap.wav")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1", "-f", "lavfi",
+                        "-i", "anullsrc=r=24000:cl=mono:d=2", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1", "-filter_complex",
+                        "[0:a][1:a][2:a]concat=n=3:v=0:a=1,aformat=sample_rates=24000:channel_layouts=mono",
+                        src], check=True)
+        out = vsrv._tighten_ref(src)
+        self.addCleanup(lambda: os.path.exists(out) and os.remove(out))
+        dur = vsrv._video_duration(out)
+        self.assertLess(dur, 2.6, dur)
+        self.assertGreater(dur, 1.9, dur)
+
+    def test_trim_silence_cuts_edges(self):
+        src = os.path.join(self.tmp.name, "pad.wav")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "anullsrc=r=24000:cl=mono:d=2", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1", "-f", "lavfi",
+                        "-i", "anullsrc=r=24000:cl=mono:d=2", "-filter_complex",
+                        "[0:a][1:a][2:a]concat=n=3:v=0:a=1,aformat=sample_rates=24000:channel_layouts=mono",
+                        src], check=True)
+        vsrv._trim_silence(src)
+        self.assertLess(vsrv._video_duration(src), 1.6)
+        vsrv._trim_silence(os.path.join(self.tmp.name, "missing.wav"))   # no-op
 
     def test_tts_voice_name_normalized_on_lookup(self):
         with mock.patch.object(vsrv, "_pc_audio", lambda m, p, o: o), \
