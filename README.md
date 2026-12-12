@@ -12,7 +12,8 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase, FLF2V), SeedVR2 AI upscale, LatentSync lip sync, TTS with voice cloning, MusicGen music, Stable Audio SFX, ffmpeg concat/convert — files in `~/comfy_images` |
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `list_voices`, `create_voice`,
+`transcribe_audio`, `extract_audio`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase, FLF2V), SeedVR2 AI upscale, LatentSync lip sync, TTS with voice cloning, MusicGen music, Stable Audio SFX, ffmpeg concat/convert — files in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
 `edit_image`, `remove_background` and `upscale_image` immediately with a
@@ -419,6 +420,11 @@ comfy-image-3d and comfy-video MCP servers:
   video-first audio-second — no drift by construction). Silent clip needs
   footsteps/rain/wind -> generate_sfx(description, seconds). Background music
   -> generate_music(genre description, seconds).
+  Voices live in ~/comfy_voices: list_voices() shows the saved ones, use
+  tts(voice=<name>, text). User dropped a voice sample into the chat (m4a/wav/mp3
+  or a video)? create_voice(name, path) — it picks a clean 5-12 s fragment and
+  transcribes it itself. Need the words from an audio/video? transcribe_audio(path).
+  Sound from a video as a file? extract_audio(path).
 - concat_videos(paths[2-6]) — join finished videos sequentially into one mp4 (instant ffmpeg
   stream copy; parts must share resolution/fps — generate_video results do).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — local
@@ -524,6 +530,18 @@ and vocos mel as the official `F5TTS_v1_Base`, which is English-only and cannot 
 for Russian). A reference sample must come with its EXACT transcript (`ref_text`); the
 default voice is a fast speaker, so `speed` defaults to 0.9 (at 1.0 the last words may be
 cut off).
+
+**Voice references** — `~/comfy_voices/{name}.wav` + `{name}.txt` (sample + exact
+transcript). `list_voices` lists them; `tts(voice=name)` uses both. `create_voice(name,
+path, [start, end], [overwrite])` builds one from any audio/video file: ffmpeg decode,
+automatic 5-12 s fragment (speech edges from `silencedetect`, no cuts inside words,
+no long pauses), loudness normalization, then the cut is transcribed again so the
+transcript matches the audio. `transcribe_audio(path, [language])` writes a timestamped
+`.txt` next to the source; `extract_audio(path, [format], [quality])` pulls the audio
+track out of a video. These four tools run locally and need `whisper-cli` on the install
+box (`brew install whisper-cpp`) and a model (default
+`~/comfy_voices/models/ggml-large-v3-turbo.bin`); no PC needed. Settings: `COMFY_VOICES_DIR`,
+`COMFY_WHISPER_CLI`, `COMFY_WHISPER_MODEL`.
 `generate_sfx` is a normal ComfyUI workflow (Stable Audio Open). `convert_audio`
 is local ffmpeg (m4a/wav/aac/mp3/flac). Music longer than 30 s: chain —
 `generate_music(..., seconds<=30)`, then `generate_music(continue_from=<result>)`
@@ -591,6 +609,8 @@ comfy-mcp/
 |---|---|---|
 | `PC` | `http://192.168.1.218:8188` | ComfyUI address: env `COMFY_PC_URL` → `local.env` → this default (installer/update write `local.env`) |
 | `INBOX_DIR` | `~/comfy_edit_inbox` | incoming images |
+| `COMFY_VOICES_DIR` | `~/comfy_voices` | voice references (`{name}.wav` + `.txt`) |
+| `COMFY_WHISPER_CLI` / `COMFY_WHISPER_MODEL` | `whisper-cli` / `~/comfy_voices/models/ggml-large-v3-turbo.bin` | local speech-to-text |
 | `LM_FILES_DIR` | `~/.lmstudio/user-files` | where the watcher picks up chat attachments |
 | `WATCH_INTERVAL` | `5` s | attachment scan period |
 | `CHECK_WAIT_DEFAULT` | `20` s | how long one `check_image` call waits |

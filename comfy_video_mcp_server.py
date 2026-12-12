@@ -20,6 +20,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import threading
 import time
 import subprocess
@@ -1413,14 +1414,20 @@ async def list_tools() -> list[Tool]:
                         "lip_sync. IMPORTANT: the speech must FIT the clip duration — "
                         "keep ~3-4 words per second of video, or make the video longer "
                         "(seconds). ref_audio: a 6-15 s clean voice sample to CLONE; "
-                        "without it a default voice is used. ref_text = what is said "
-                        "in the ref sample (improves cloning).",
+                        "without it a default voice is used. Prefer voice=<name "
+                        "from list_voices>: it supplies both the sample and its "
+                        "transcript. ref_text = what is said in the ref sample.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "text": {
                         "type": "string",
                         "description": "Text to speak (Russian or English).",
+                    },
+                    "voice": {
+                        "type": "string",
+                        "description": "Optional name of a saved voice reference "
+                                       "(see list_voices). Overrides ref_audio.",
                     },
                     "ref_audio": {
                         "type": "string",
@@ -1512,6 +1519,100 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="list_voices",
+            description="List saved voice references (a wav sample + its exact "
+                        "transcript). Use the returned name as tts(voice=...). "
+                        "Call it before tts when the user asks for 'my voice' or "
+                        "a named voice.",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        Tool(
+            name="create_voice",
+            description="Create a reusable voice reference from an audio or video "
+                        "file (m4a, wav, mp3, mp4...): converts it, picks a clean "
+                        "5-12 s speech fragment (or the given start-end), saves "
+                        "~/comfy_voices/{name}.wav and transcribes it into "
+                        "{name}.txt with whisper. The source file is not modified. "
+                        "Use for a voice sample the user dropped into the chat.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Reference name (latin letters, digits, '-', '_').",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path of the audio/video file.",
+                    },
+                    "start": {
+                        "type": "number",
+                        "description": "Optional fragment start, seconds. "
+                                       "Default: chosen automatically.",
+                    },
+                    "end": {
+                        "type": "number",
+                        "description": "Optional fragment end, seconds.",
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "Replace an existing reference with the same name. Default false.",
+                        "default": False,
+                    },
+                },
+                "required": ["name", "path"],
+            },
+        ),
+        Tool(
+            name="transcribe_audio",
+            description="Speech-to-text of an audio or video file with whisper. "
+                        "Writes <source name>.txt with timestamps next to the "
+                        "source and returns the text.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path of the audio/video file.",
+                    },
+                    "language": {
+                        "type": "string",
+                        "description": "ISO language code (ru, en...). Default: auto-detect.",
+                    },
+                },
+                "required": ["path"],
+            },
+        ),
+        Tool(
+            name="extract_audio",
+            description="Extract the audio track from a video file. Default output "
+                        "is wav next to the source (name_audio.wav); other formats "
+                        "are encoded with ffmpeg.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path of the video file.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["wav", "mp3", "m4a", "aac", "flac", "ogg"],
+                        "description": "Target audio format. Default wav.",
+                        "default": "wav",
+                    },
+                    "quality": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 100,
+                        "description": "Encoding quality 30-100 for lossy formats. Default 90.",
+                        "default": 90,
+                    },
+                },
+                "required": ["path"],
+            },
+        ),
+        Tool(
             name="check_image",
             description="Check a pending video generation job and return the result when "
                         "ready. Call with the job_id returned by generate_video. Waits up "
@@ -1545,6 +1646,238 @@ async def list_tools() -> list[Tool]:
             },
         ),
     ]
+
+
+# --- Голосовые референсы (~/comfy_voices): список, создание, транскрибация ---------
+# Папка с парами {имя}.wav + {имя}.txt (образец голоса + его точный транскрипт).
+# Транскрипт делает локальный whisper.cpp; конвертация/вырезание — ffmpeg.
+VOICES_DIR = os.path.expanduser(os.environ.get(
+    "COMFY_VOICES_DIR", "~/comfy_voices"))
+WHISPER_CLI = os.environ.get("COMFY_WHISPER_CLI", "whisper-cli")
+WHISPER_MODEL = os.path.expanduser(os.environ.get(
+    "COMFY_WHISPER_MODEL", "~/comfy_voices/models/ggml-large-v3-turbo.bin"))
+VOICE_MIN_SEC = 4.0        # короче — ненадёжный клон
+_VOICE_TARGET_SEC = 9.0    # идеальная длина образца
+_VOICE_LO_SEC, _VOICE_HI_SEC = 5.0, 12.0
+
+
+def _voice_name(name):
+    """Нормализует имя референса: латиница/цифры/_/-, нижний регистр."""
+    import re
+    n = re.sub(r"[^a-z0-9_]+", "_", str(name).strip().lower()).strip("_")
+    return n
+
+
+def _list_voices():
+    """[{name, wav, txt, text}] — только пары wav+txt, по алфавиту."""
+    out = []
+    try:
+        names = sorted(os.listdir(VOICES_DIR))
+    except OSError:
+        return out
+    for f in names:
+        if not f.lower().endswith(".wav"):
+            continue
+        stem = f[:-4]
+        wav = os.path.join(VOICES_DIR, f)
+        txt = os.path.join(VOICES_DIR, stem + ".txt")
+        if not os.path.isfile(txt):
+            continue
+        try:
+            with open(txt, encoding="utf-8") as fh:
+                text = fh.read().strip()
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        out.append({"name": stem, "wav": wav, "txt": txt, "text": text})
+    return out
+
+
+def _whisper_json(path, language=None):
+    """whisper-cli -> dict с text/segments/language. Кидает RuntimeError."""
+    if not os.path.isfile(WHISPER_MODEL):
+        raise RuntimeError(f"whisper model not found: {WHISPER_MODEL}")
+    cmd = [WHISPER_CLI, "-m", WHISPER_MODEL, "-np", "-oj"]
+    cmd += ["-l", language] if language else ["-l", "auto"]
+    # whisper-cli пишет JSON в файл <выход>.json, не в stdout
+    out_json = os.path.join(tempfile.gettempdir(), f"whisper_{uuid.uuid4().hex[:8]}")
+    cmd += ["-of", out_json, "-f", path]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800,
+                           errors="replace")
+    except FileNotFoundError:
+        raise RuntimeError(f"{WHISPER_CLI} not found (brew install whisper-cpp)")
+    try:
+        if r.returncode != 0:
+            raise RuntimeError(f"whisper failed: {r.stderr.strip()[-300:]}")
+        with open(out_json + ".json", encoding="utf-8") as fh:
+            obj = json.load(fh)
+        # формат whisper-cli: "transcription" = [{timestamps:{from,to},
+        # offsets:{from,to} в миллисекундах}, text}], "result" = {language}
+    except (OSError, ValueError) as ex:
+        raise RuntimeError(f"whisper returned no parsable result: {ex}")
+    finally:
+        try:
+            os.remove(out_json + ".json")
+        except OSError:
+            pass
+    segs, parts = [], []
+    for seg in obj.get("transcription") or []:
+        off = seg.get("offsets") or {}
+        text = (seg.get("text") or "").strip()
+        if "from" not in off or "to" not in off:
+            continue
+        segs.append({"start": float(off["from"]) / 1000.0,
+                     "end": float(off["to"]) / 1000.0, "text": text})
+        if text:
+            parts.append(text)
+    return {"text": " ".join(parts), "segments": segs,
+            "language": (obj.get("result") or {}).get("language")}
+
+
+def _has_words(text):
+    """Есть ли в транскрипте буквы или цифры (не только «.»/«…»)."""
+    return bool(re.search(r"[^\W_]", text or "", re.UNICODE))
+
+
+def _whisper_file(src, language=None):
+    """Транскрипция любого аудио/видео: whisper-cli читает не всё (mp4 — нет),
+    поэтому вход сначала декодируется ffmpeg во временный wav."""
+    tmp = os.path.join(tempfile.gettempdir(), f"whisper_in_{uuid.uuid4().hex[:8]}.wav")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn",
+                    "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", tmp],
+                   check=True, capture_output=True)
+    try:
+        return _whisper_json(tmp, language)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _whisper_txt(res):
+    """Транскрипт с таймкодами — содержимое .txt для transcribe_audio."""
+    def ts(sec):
+        ms = int(round(sec * 1000))
+        return "%02d:%02d:%02d.%03d" % (ms // 3600000, ms // 60000 % 60,
+                                        ms // 1000 % 60, ms % 1000)
+    lines = []
+    for seg in res["segments"]:
+        stamp = f"[{ts(seg['start'])} --> {ts(seg['end'])}] "
+        lines.append(stamp + seg["text"])
+    return "\n".join(lines) if lines else res["text"]
+
+
+def _speech_regions(path):
+    """Участки речи [(start, end)] по silencedetect (паузы >= 0.3 с ниже -35 dB)."""
+    dur = _video_duration(path)
+    if not dur:
+        return []
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-nostats", "-i", path, "-af",
+             "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=600, errors="replace")
+    except Exception:
+        return []
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    regions, pos = [], 0.0
+    for i, st in enumerate(starts):
+        if st > pos:
+            regions.append((pos, st))
+        pos = ends[i] if i < len(ends) else dur
+    if pos < dur:
+        regions.append((pos, dur))
+    return regions
+
+
+def _pick_voice_window(regions):
+    """Лучший фрагмент речи под образец: 5-12 с, ближе к 9 с, граница — только
+    по краям речи (не посреди слова), без длинных пауз внутри."""
+    best = None
+    for i in range(len(regions)):
+        s0 = regions[i][0]
+        for j in range(i, len(regions)):
+            span = regions[j][1] - s0
+            if span > _VOICE_HI_SEC:
+                break
+            if span < _VOICE_LO_SEC:
+                continue
+            gaps = sum(1 for k in range(i, j)
+                       if regions[k + 1][0] - regions[k][1] > 0.8)
+            # длинная пауза внутри образца — заметный минус (2 балла против 1 с)
+            score = abs(span - _VOICE_TARGET_SEC) + 2.0 * gaps
+            if best is None or score < best[0]:
+                best = (score, s0, regions[j][1])
+    if best:
+        return best[1], best[2]
+    if regions:   # короткая запись: берём всю речь целиком
+        return regions[0][0], regions[-1][1]
+    return None
+
+
+def _create_voice(name, src, start=None, end=None, overwrite=False):
+    """Аудио/видео -> ~/comfy_voices/{name}.wav (24 kHz mono) + {name}.txt.
+    Возвращает (info_dict, None) или (None, текст_ошибки)."""
+    name = _voice_name(name)
+    if not name:
+        return None, "Voice name must contain letters or digits."
+    if not os.path.isfile(src):
+        return None, f"Source not found: {src}"
+    wav = os.path.join(VOICES_DIR, name + ".wav")
+    txt = os.path.join(VOICES_DIR, name + ".txt")
+    if (os.path.exists(wav) or os.path.exists(txt)) and not overwrite:
+        return None, (f"Voice '{name}' already exists. Pass overwrite=true to "
+                      f"replace it, or choose another name.")
+    os.makedirs(VOICES_DIR, exist_ok=True)
+    tmp = os.path.join(tempfile.gettempdir(), f"voice_src_{uuid.uuid4().hex[:8]}.wav")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn",
+                    "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", tmp],
+                   check=True, capture_output=True)
+    try:
+        dur = _video_duration(tmp) or 0.0
+        if start is not None or end is not None:
+            s = max(0.0, float(start or 0.0))
+            e = min(dur, float(end)) if end is not None else dur
+        else:
+            win = _pick_voice_window(_speech_regions(tmp))
+            if not win:
+                return None, "No speech found in the file (silence only?)."
+            s, e = win
+        s = max(0.0, s - 0.15)
+        e = min(dur, e + 0.25)
+        if e - s < VOICE_MIN_SEC:
+            return None, (f"Speech is too short for a voice reference: "
+                          f"{e - s:.1f} s (need >= {VOICE_MIN_SEC:.0f} s).")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp,
+                        "-ss", f"{s:.3f}", "-to", f"{e:.3f}", "-af",
+                        "loudnorm=I=-20:TP=-3", "-c:a", "pcm_s16le", wav],
+                       check=True, capture_output=True)
+        res = _whisper_json(wav)
+        if not _has_words(res["text"]):
+            raise RuntimeError("whisper recognized no words "
+                               "(music/noise only or unintelligible speech)")
+        with open(txt, "w", encoding="utf-8") as fh:
+            fh.write(res["text"] + "\n")
+    except (subprocess.CalledProcessError, RuntimeError, ValueError) as ex:
+        for f in (wav, txt):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        detail = (ex.stderr.decode(errors="replace")[-300:]
+                  if isinstance(ex, subprocess.CalledProcessError) else str(ex))
+        return None, f"Voice creation failed: {detail}"
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return {"name": name, "wav": wav, "txt": txt,
+            "duration": _video_duration(wav), "text": res["text"],
+            "language": res["language"]}, None
+
 
 
 @app.call_tool()
@@ -1740,9 +2073,95 @@ async def call_tool(name: str, arguments: dict) -> list:
                 text=f"SFX is generating on the remote PC (job_id={job_id}). "
                      f"Call check_image with this job_id until 'Audio ready:'.")]
 
+    if name == "list_voices":
+        voices = _list_voices()
+        if not voices:
+            return [TextContent(type="text",
+                    text="No saved voices. Create one with create_voice(name, path) "
+                         "from a voice sample.")]
+        lines = [f"Saved voices ({len(voices)}), use tts(voice=<name>):"]
+        for v in voices:
+            dur = _video_duration(v["wav"])
+            d = f", {dur:.1f} s" if dur else ""
+            text = v["text"] or "(no transcript)"
+            lines.append(f"- {v['name']}{d}: {v['wav']} — \"{text[:100]}\"")
+        return [TextContent(type="text", text="\n".join(lines))]
+
+    if name == "create_voice":
+        try:
+            info, err = await asyncio.to_thread(
+                _create_voice, arguments["name"], arguments["path"],
+                arguments.get("start"), arguments.get("end"),
+                bool(arguments.get("overwrite", False)))
+        except subprocess.CalledProcessError as e:
+            err, info = f"ffmpeg failed: {e.stderr.decode(errors='replace')[-300:]}", None
+        if err:
+            return [TextContent(type="text", text=err)]
+        return [TextContent(type="text",
+                text=f"Voice '{info['name']}' saved: {info['wav']} "
+                     f"({info['duration']:.1f} s) + {info['txt']}\n"
+                     f"Transcript: \"{info['text']}\"\n"
+                     f"Use it as tts(voice=\"{info['name']}\", text=...).")]
+
+    if name == "transcribe_audio":
+        path = arguments["path"]
+        if not os.path.isfile(path):
+            return [TextContent(type="text", text=f"File not found: {path}")]
+        try:
+            res = await asyncio.to_thread(_whisper_file, path,
+                                          arguments.get("language"))
+        except (RuntimeError, subprocess.CalledProcessError) as e:
+            return [TextContent(type="text", text=f"Transcription failed: {e}")]
+        if not _has_words(res["text"]):
+            return [TextContent(type="text", text="No speech recognized in the file.")]
+        txt = os.path.splitext(path)[0] + ".txt"
+        with open(txt, "w", encoding="utf-8") as fh:
+            fh.write(_whisper_txt(res) + "\n")
+        return [TextContent(type="text",
+                text=f"Transcript ({res['language']}) saved: {txt}\n{res['text']}")]
+
+    if name == "extract_audio":
+        path = arguments["path"]
+        if not os.path.isfile(path):
+            return [TextContent(type="text", text=f"File not found: {path}")]
+        fmt = (arguments.get("format") or "wav").lower()
+        if fmt not in _AUDIO_FORMATS:
+            return [TextContent(type="text", text=f"Unsupported format: {fmt}")]
+        out = os.path.splitext(path)[0] + "_audio" + _AUDIO_FORMATS[fmt][1]
+        codec = _AUDIO_FORMATS[fmt][0]
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-vn"]
+        if fmt in ("mp3", "ogg"):
+            q = max(1, min(10, 11 - int(arguments.get("quality", 90)) // 10))
+            cmd += codec + [str(q)]
+        elif fmt in ("m4a", "aac"):
+            k = int(max(30, min(100, arguments.get("quality", 90))) * 3.2)
+            cmd += codec + [f"{k}k"]
+        else:
+            cmd += codec
+        try:
+            await asyncio.to_thread(subprocess.run, cmd + [out],
+                                    check=True, capture_output=True)
+        except subprocess.CalledProcessError as e:
+            return [TextContent(type="text",
+                    text=f"ffmpeg failed: {e.stderr.decode(errors='replace')[-300:]} "
+                         f"(no audio track in this file?)")]
+        dur = _video_duration(out)
+        return [TextContent(type="text",
+                text=f"Audio ready: {out}" + (f" Duration: {dur:.1f} s." if dur else ""))]
+
     if name == "tts":
         text = arguments["text"]
         ref_audio = arguments.get("ref_audio")
+        voice_text = None
+        voice = arguments.get("voice")
+        if voice:
+            hit = [v for v in _list_voices() if v["name"] == _voice_name(voice)]
+            if not hit:
+                have = ", ".join(v["name"] for v in _list_voices()) or "(none)"
+                return [TextContent(type="text",
+                        text=f"Voice '{voice}' not found. Saved voices: {have}. "
+                             f"Call list_voices or create_voice.")]
+            ref_audio, voice_text = hit[0]["wav"], hit[0]["text"]
         if ref_audio and not os.path.isfile(ref_audio):
             return [TextContent(type="text",
                     text=f"Ref audio not found: {ref_audio}")]
@@ -1751,8 +2170,8 @@ async def call_tool(name: str, arguments: dict) -> list:
             import base64
             with open(ref_audio, "rb") as fh:
                 payload["ref_audio_b64"] = base64.b64encode(fh.read()).decode()
-        if arguments.get("ref_text"):
-            payload["ref_text"] = arguments["ref_text"]
+        if arguments.get("ref_text") or voice_text:
+            payload["ref_text"] = arguments.get("ref_text") or voice_text
         out = os.path.join(OUTPUT_DIR, f"tts_{time.strftime('%Y%m%d_%H%M%S')}.wav")
         try:
             out = await asyncio.to_thread(_pc_audio, "tts", payload,

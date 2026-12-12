@@ -171,7 +171,8 @@ class McpRegistrationTests(unittest.TestCase):
                          ["generate_video", "concat_videos", "convert_video",
                           "add_audio", "upscale_video", "mix_audio", "lip_sync",
                           "generate_sfx", "tts", "generate_music", "convert_audio",
-                          "check_image"])
+                          "list_voices", "create_voice", "transcribe_audio",
+                          "extract_audio", "check_image"])
 
 
 class ChainTests(unittest.TestCase):
@@ -828,6 +829,134 @@ class ForeignPhotoCheckTests(unittest.TestCase):
                                    progress={"value": 1, "max": 2})):
             res = vsrv._foreign_check("j", wait=1)
         self.assertIn("Low-noise pass", res[0].text)
+
+
+class VoicesTests(unittest.TestCase):
+    """Референсы голосов: список, tts(voice=...), выбор фрагмента."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p_dir = mock.patch.object(vsrv, "VOICES_DIR", self.tmp.name)
+        p_dir.start(); self.addCleanup(p_dir.stop)
+        d = self.tmp.name
+        # короткий тон 24 кГц — чтобы у пары был реальный wav
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1", "-ar", "24000",
+                        "-ac", "1", os.path.join(d, "joe.wav")], check=True)
+        with open(os.path.join(d, "joe.txt"), "w", encoding="utf-8") as fh:
+            fh.write("Привет, как дела.\n")
+        # wav без транскрипта в список не попадает
+        with open(os.path.join(d, "orphan.wav"), "wb") as fh:
+            fh.write(b"RIFF")
+
+    def _call(self, name, args):
+        return asyncio.run(vsrv.call_tool(name, args))
+
+    def test_list_voices_pairs_only(self):
+        text = self._call("list_voices", {})[0].text
+        self.assertIn("joe", text)
+        self.assertIn("Привет, как дела.", text)
+        self.assertNotIn("orphan", text)
+
+    def test_list_voices_empty(self):
+        with mock.patch.object(vsrv, "VOICES_DIR", os.path.join(self.tmp.name, "nope")):
+            text = self._call("list_voices", {})[0].text
+        self.assertIn("No saved voices", text)
+
+    def test_tts_voice_resolves_sample_and_transcript(self):
+        cap = {}
+
+        def fake(mode, params, out):
+            cap.update(params)
+            return os.path.join(self.tmp.name, out)
+        with mock.patch.object(vsrv, "_pc_audio", fake), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 2.0):
+            res = self._call("tts", {"voice": "JOE", "text": "Раз два"})
+        self.assertTrue(res[0].text.startswith("Audio ready"))
+        self.assertTrue(cap["ref_audio_b64"].startswith("UklGR"))     # RIFF в base64
+        self.assertEqual(cap["ref_text"], "Привет, как дела.")
+        self.assertEqual(cap["speed"], 0.9)
+
+    def test_tts_voice_name_normalized_on_lookup(self):
+        with mock.patch.object(vsrv, "_pc_audio", lambda m, p, o: o), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 1.0):
+            res = self._call("tts", {"voice": " joe ", "text": "x"})
+        self.assertTrue(res[0].text.startswith("Audio ready"))
+
+    def test_tts_voice_unknown_lists_saved(self):
+        res = self._call("tts", {"voice": "mary", "text": "x"})
+        self.assertIn("not found", res[0].text)
+        self.assertIn("joe", res[0].text)
+
+    def test_tts_explicit_ref_text_wins(self):
+        cap = {}
+        with mock.patch.object(vsrv, "_pc_audio",
+                               lambda m, p, o: cap.update(p) or o), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 1.0):
+            self._call("tts", {"voice": "joe", "text": "x", "ref_text": "Другой текст"})
+        self.assertEqual(cap["ref_text"], "Другой текст")
+
+    def test_voice_name_normalize(self):
+        self.assertEqual(vsrv._voice_name("Ghost Auto"), "ghost_auto")
+        self.assertEqual(vsrv._voice_name("mike-1"), "mike_1")
+        self.assertEqual(vsrv._voice_name("Джо"), "")
+        self.assertEqual(vsrv._voice_name("Joe"), "joe")
+
+    def test_pick_voice_window_prefers_target(self):
+        regs = [(0, 3), (3.5, 9), (20, 23), (23.4, 26), (26.5, 29)]
+        self.assertEqual(vsrv._pick_voice_window(regs), (0, 9))
+        self.assertEqual(vsrv._pick_voice_window([(0, 2)]), (0, 2))
+        self.assertIsNone(vsrv._pick_voice_window([]))
+
+    def test_pick_voice_window_avoids_long_gap(self):
+        # 0-9 c паузой 2 с внутри хуже, чем цельный кусок 8 с
+        self.assertEqual(vsrv._pick_voice_window([(0, 4), (6, 9), (30, 38)]), (30, 38))
+
+    def test_speech_regions_parsing(self):
+        err = ("[silencedetect] silence_start: 1.5\n"
+               "[silencedetect] silence_end: 2.0 | silence_duration: 0.5\n")
+        run = mock.Mock(returncode=0, stderr=err, stdout="")
+        with mock.patch.object(vsrv.subprocess, "run", return_value=run), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 5.0):
+            self.assertEqual(vsrv._speech_regions("x.wav"), [(0, 1.5), (2.0, 5.0)])
+
+    def test_has_words(self):
+        self.assertFalse(vsrv._has_words("..."))
+        self.assertFalse(vsrv._has_words(""))
+        self.assertTrue(vsrv._has_words("Привет"))
+        self.assertTrue(vsrv._has_words("1 2"))
+
+    def test_whisper_json_parses_whisper_cli_format(self):
+        obj = {"result": {"language": "ru"}, "transcription": [
+            {"timestamps": {"from": "00:00:00,000", "to": "00:00:02,500"},
+             "offsets": {"from": 0, "to": 2500}, "text": " Привет."}]}
+
+        def fake_run(cmd, **kw):
+            with open(cmd[cmd.index("-of") + 1] + ".json", "w", encoding="utf-8") as fh:
+                json.dump(obj, fh, ensure_ascii=False)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(vsrv.subprocess, "run", side_effect=fake_run):
+            res = vsrv._whisper_json("x.wav")
+        self.assertEqual(res["text"], "Привет.")
+        self.assertEqual(res["segments"], [{"start": 0.0, "end": 2.5, "text": "Привет."}])
+        self.assertEqual(res["language"], "ru")
+        self.assertEqual(vsrv._whisper_txt(res), "[00:00:00.000 --> 00:00:02.500] Привет.")
+
+    def test_extract_audio_no_file_and_bad_format(self):
+        self.assertIn("not found", self._call("extract_audio", {"path": "/nope.mp4"})[0].text)
+        self.assertIn("Unsupported", self._call(
+            "extract_audio", {"path": __file__, "format": "wma"})[0].text)
+
+    def test_transcribe_missing_file(self):
+        self.assertIn("not found", self._call("transcribe_audio", {"path": "/nope.wav"})[0].text)
+
+    def test_create_voice_errors(self):
+        for args, needle in (
+                ({"name": "Джо", "path": "/nope.wav"}, "letters or digits"),
+                ({"name": "joe2", "path": "/nope.wav"}, "not found"),
+                ({"name": "joe", "path": __file__}, "already exists")):
+            self.assertIn(needle, self._call("create_voice", args)[0].text)
 
 
 class ConvertAudioTests(unittest.TestCase):

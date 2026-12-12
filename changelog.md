@@ -3,6 +3,27 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-12 (later)
+
+### Added
+
+- **Voice references in `~/comfy_voices`** (`comfy-video`, now 16 tools):
+  - `list_voices` — saved voices (`{name}.wav` + `{name}.txt`, sample + transcript).
+  - `create_voice(name, path, [start, end], [overwrite])` — builds a reference from
+    any audio/video file: ffmpeg decode, automatic 5-12 s speech fragment (boundaries
+    at speech edges via `silencedetect`, long internal pauses penalized), loudness
+    normalization, the cut is then transcribed by whisper so the transcript matches
+    the audio. Names are normalized to `[a-z0-9_]`.
+  - `transcribe_audio(path, [language])` — whisper speech-to-text of audio/video,
+    writes a timestamped `.txt` next to the source.
+  - `extract_audio(path, [format], [quality])` — audio track out of a video.
+  - `tts` gained `voice` (name from `list_voices`; supplies sample + transcript).
+  - Local, no PC needed: requires `whisper-cli` + a model on the install box
+    (`COMFY_VOICES_DIR`, `COMFY_WHISPER_CLI`, `COMFY_WHISPER_MODEL`).
+  - Live-verified on real files: references created from an OGG-in-.wav, a wav and
+    an mp4 (auto and manual range); `tts(voice=...)` output transcribed back
+    verbatim; 79 tests.
+
 ## 2026-12-12
 
 ### Fixed
