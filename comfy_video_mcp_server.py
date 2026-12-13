@@ -707,6 +707,27 @@ def _sfx_is_rumble(f):
     return f["centroid_hz"] < _SFX_RUMBLE_HZ or f["rms_db"] < _SFX_QUIET_DB
 
 
+_RU_VOWELS = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
+_STRESS_APOS = re.compile(r"(['’`´])")
+_STRESS_AFTER = re.compile(rf"([{_RU_VOWELS}])(['’`´])(?=[{_RU_VOWELS}])")
+_STRESS_BEFORE = re.compile(r"(['’`´])(?=[аеёиоуыэюя])")
+
+
+def _normalize_stress(text):
+    """Ударение для русской F5: `+` СРАЗУ ПЕРЕД ударной гласной (молок+о). LLM часто
+    пишет апострофами (молок'о / мол'око) — модель их ударением не считает и начинает
+    коверкать слова. Чат-модель пишет апострофами — приводим их к `+`:
+      после гласной  зам'ок  -> зам+ок
+      перед гласной  'молоко -> +молоко (только в русском тексте)
+    Апострофы, не похожие на ударение (don't, rock 'n' roll), не трогаются."""
+    if not text or not _STRESS_APOS.search(text):
+        return text
+    if re.search(r"[А-Яа-яЁё]", text):
+        text = _STRESS_BEFORE.sub("+", text)
+    text = _STRESS_AFTER.sub(r"+\1", text)
+    return text
+
+
 def _sfx_unlink(path):
     try:
         os.remove(path)
@@ -1518,7 +1539,12 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "text": {
                         "type": "string",
-                        "description": "Text to speak (Russian or English).",
+                        "description": "Text to speak (Russian or English). Word stress "
+                                       "in Russian: put + RIGHT BEFORE the stressed vowel, "
+                                       "no space (молок+о, бул+ок). Mark words whose stress "
+                                       "matters or may be wrong. Never use apostrophes "
+                                       "(молок'о) — they are converted to + automatically. "
+                                       "ё needs no mark. Write numbers as words.",
                     },
                     "voice": {
                         "type": "string",
@@ -2367,7 +2393,7 @@ async def call_tool(name: str, arguments: dict) -> list:
                 text=f"Audio ready: {out}" + (f" Duration: {dur:.1f} s." if dur else ""))]
 
     if name == "tts":
-        text = arguments["text"]
+        text = _normalize_stress(arguments["text"])
         ref_audio = arguments.get("ref_audio")
         voice_text = None
         voice = arguments.get("voice")

@@ -953,6 +953,27 @@ class VoicesTests(unittest.TestCase):
             text = self._call("list_voices", {})[0].text
         self.assertIn("No saved voices", text)
 
+    def test_normalize_stress(self):
+        n = vsrv._normalize_stress
+        self.assertEqual(n("молок'о"), "молок+о")
+        self.assertEqual(n("м’олоко"), "м+олоко")          # знак перед ударной гласной
+        self.assertEqual(n("мол’око"), "мол+око")
+        self.assertEqual(n("мя'ч"), "мя'ч")                   # перед согласной — не ударение
+        self.assertEqual(n("зам´ок"), "зам+ок")
+        self.assertEqual(n("съ'ешь 'этих м'ягких бул'ок"), "съ+ешь +этих м+ягких бул+ок")
+        self.assertEqual(n("молок+о"), "молок+о")            # уже правильно
+        self.assertEqual(n("Привет, как дела?"), "Привет, как дела?")
+        self.assertEqual(n("I don't know"), "I don't know")   # английский не трогаем
+        self.assertEqual(n("rock 'n' roll"), "rock 'n' roll")
+        self.assertEqual(n(""), "")
+
+    def test_tts_apostrophe_stress_is_converted(self):
+        cap = {}
+        with mock.patch.object(vsrv, "_pc_audio", lambda m, p, o: cap.update(p) or o), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 1.0):
+            self._call("tts", {"text": "Выпей молок'а"})
+        self.assertEqual(cap["text"], "Выпей молок+а")
+
     def test_tts_voice_resolves_sample_and_transcript(self):
         cap = {}
 
