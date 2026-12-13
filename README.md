@@ -418,8 +418,18 @@ comfy-image-3d and comfy-video MCP servers:
   Talking character? tts -> mix_audio -> add_audio -> lip_sync(video, audio):
   LatentSync re-renders the mouth to match the audio (face must be visible;
   video-first audio-second — no drift by construction). Silent clip needs
-  footsteps/rain/wind -> generate_sfx(description, seconds). Background music
+  Sound effects -> generate_sfx(SHORT prompt naming ONE sound, seconds): 'heavy rain
+  on a wooden roof', 'giggling women, laughter'. Never a scene description — it turns
+  into a quiet rumble. One call per sound. Background music
   -> generate_music(genre description, seconds).
+  Video WITH sound? PLAN FIRST — write the timeline before rendering:
+  time | visual | speech | sound, one line per event. Then: 1) tts for every line
+  (note each duration); 2) the video — one clip if the action is continuous, a clip
+  per scene + concat_videos only where the scene really changes; 3) generate_sfx per
+  sound; 4) ONE mix_audio listing every speech/sfx file with its start time (silence
+  between events is automatic); 5) add_audio(video, mix) and, for a speaking face,
+  lip_sync. Do NOT put timestamps into the video prompt — the video model does not
+  follow them.
   Voices live in ~/comfy_voices: list_voices() shows the saved ones, use
   tts(voice=<name>, text). User attached an audio/video file to the chat?
   list_attachments() shows those (list_images shows pictures ONLY) — or just

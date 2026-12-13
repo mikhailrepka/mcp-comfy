@@ -670,27 +670,116 @@ def _fetch_output_audio(pid):
     return None
 
 
-def _run_sfx_job(prompt, seconds, job_id):
+SFX_ATTEMPTS = 3            # попыток, если результат — гул/тишина
+_SFX_RUMBLE_HZ = 150        # центр спектра ниже — инфранизкий гул, не звук
+_SFX_QUIET_DB = -45.0       # медианный уровень ниже — почти тишина
+
+
+def _sfx_features(path):
+    """{rms_db, centroid_hz} по громкой части файла; None, если не разобралось."""
     try:
-        seed = random.randint(0, 2 ** 32)
-        prefix = f"SFX_{job_id}"
-        pid = _submit(WF_SFX, {
-            "2": {"text": prompt},
-            "4": {"seconds_total": int(seconds)},
-            "5": {"seconds": int(seconds)},
-            "6": {"seed": seed},
-            "8": {"filename_prefix": prefix},
-        })
-        jobs[job_id]["prompt_id"] = pid
-        jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed,
-                              "prompt": prompt, "kind": "sfx"})
-        _wait_phase(pid, job_id, time.time() + JOB_DEADLINE)
-        path = _fetch_output_audio(pid)
-        if not path:
-            raise RuntimeError("no audio file in ComfyUI outputs")
-        jobs[job_id] = {"status": "done", "path": path, "seed": seed}
+        import numpy as np
+        r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-ac", "1",
+                            "-ar", "22050", "-f", "f32le", "-"],
+                           capture_output=True, timeout=120)
+        x = np.frombuffer(r.stdout, dtype=np.float32)
+        n = 2048
+        if len(x) < n:
+            return None
+        frames = np.lib.stride_tricks.sliding_window_view(x, n)[::512] * np.hanning(n)
+        rms_db = 20 * np.log10(np.sqrt((frames ** 2).mean(axis=1)) + 1e-9)
+        p = (np.abs(np.fft.rfft(frames, axis=1)) + 1e-9) ** 2
+        cen = (p * np.arange(p.shape[1])).sum(axis=1) / p.sum(axis=1) * 22050 / n
+        loud = rms_db > rms_db.max() - 10
+        audible = rms_db[rms_db > -90]
+        if not len(audible):          # тишина ниже -90 дБ
+            return {"rms_db": -99.0, "centroid_hz": 0}
+        return {"rms_db": round(float(np.median(audible)), 1),
+                "centroid_hz": round(float(np.median(cen[loud])))}
+    except Exception:
+        return None
+
+
+def _sfx_is_rumble(f):
+    """True = результат не звук, а гул/тишина (см. _SFX_*). None-признаки не мешают."""
+    if not f:
+        return False
+    return f["centroid_hz"] < _SFX_RUMBLE_HZ or f["rms_db"] < _SFX_QUIET_DB
+
+
+def _sfx_unlink(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _sfx_normalize(path):
+    """Привести громкость к нормальному уровню (loudnorm, in place)."""
+    tmp = path + ".norm.flac"
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-af",
+                        "loudnorm=I=-18:TP=-2:LRA=11", "-c:a", "flac", tmp],
+                       capture_output=True, timeout=120)
+    if r.returncode == 0 and os.path.getsize(tmp) > 200:
+        os.replace(tmp, path)
+    else:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _run_sfx_job(prompt, seconds, job_id):
+    """Stable Audio Open даёт очень разный результат от сида: длинный описательный
+    промпт часто превращается в тихий инфранизкий гул. Поэтому: несколько попыток,
+    гул отбраковывается, хороший результат нормализуется по громкости."""
+    seed = random.randint(0, 2 ** 32)
+    best = None   # (score, path, seed, features)
+    note = None
+    try:
+        for attempt in range(1, SFX_ATTEMPTS + 1):
+            prefix = f"SFX_{job_id}"
+            pid = _submit(WF_SFX, {
+                "2": {"text": prompt},
+                "4": {"seconds_total": int(seconds)},
+                "5": {"seconds": int(seconds)},
+                "6": {"seed": seed},
+                "8": {"filename_prefix": prefix},
+            })
+            jobs[job_id]["prompt_id"] = pid
+            jobstore.put(job_id, {"status": "queued", "prompt_id": pid, "seed": seed,
+                                  "prompt": prompt, "kind": "sfx"})
+            _wait_phase(pid, job_id, time.time() + JOB_DEADLINE)
+            path = _fetch_output_audio(pid)
+            if not path:
+                raise RuntimeError("no audio file in ComfyUI outputs")
+            feats = _sfx_features(path)
+            rumble = _sfx_is_rumble(feats)
+            score = (min(feats["centroid_hz"], 2000) + max(feats["rms_db"], -60) * 20) \
+                if feats else 1e9
+            if not rumble:
+                if best:
+                    _sfx_unlink(best[1])
+                _sfx_normalize(path)
+                jobs[job_id] = {"status": "done", "path": path, "seed": seed, "attempt": attempt}
+                jobstore.put(job_id, jobs[job_id])
+                return
+            if best is None or score > best[0]:
+                if best:
+                    _sfx_unlink(best[1])
+                best = (score, path, seed, feats)
+            else:
+                _sfx_unlink(path)
+            seed = random.randint(0, 2 ** 32)
+        note = (f"WARNING: after {SFX_ATTEMPTS} attempts the result still looks like a "
+                f"low rumble/silence. Use a SHORT prompt naming ONE concrete sound "
+                f"(e.g. 'giggling women, laughter', 'door creak'), one call per sound.")
+        jobs[job_id] = {"status": "done", "path": best[1], "seed": best[2],
+                        "attempt": SFX_ATTEMPTS, "note": note}
         jobstore.put(job_id, jobs[job_id])
     except Exception as e:
+        if best:
+            _sfx_unlink(best[1])
         jobs[job_id] = {"status": "error", "error": str(e)}
         jobstore.put(job_id, jobs[job_id])
 
@@ -825,8 +914,10 @@ def _content_for_result(job):
             if job.get("segments", 1) > 1 else ""
         item = "Audio ready" if job["path"].endswith((".flac", ".wav", ".m4a")) \
             else "Video ready"
+        attempt = f"\nAttempt: {job['attempt']} of {SFX_ATTEMPTS}" if job.get("attempt") else ""
+        note = f"\n{job['note']}" if job.get("note") else ""
         return [TextContent(type="text",
-                text=f"{item}: {job['path']}\nSeed: {job.get('seed')}{seg}")]
+                text=f"{item}: {job['path']}\nSeed: {job.get('seed')}{seg}{attempt}{note}")]
     return [TextContent(type="text", text=f"Video generation failed: {job['error']}")]
 
 
@@ -1379,14 +1470,19 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="generate_sfx",
-            description="Generate an ambient sound effect from a text description "
-                        "(Stable Audio on the remote PC): footsteps on wood, rain, wind, "
-                        "room tone, door creaks... Returns a job_id — poll check_image "
-                        "until the 'Audio ready:' line with the file path. Ambient "
-                        "layers usually don't need frame-accurate timing — mix them "
-                        "with mix_audio and put on the video with add_audio. Describe "
-                        "the sound in English (source + character): e.g. 'heavy rain "
-                        "on a wooden roof, steady downpour'.",
+            description="Generate a sound effect from a text description (Stable "
+                        "Audio on the remote PC): rain, wind, footsteps, door creaks, "
+                        "laughter... Returns a job_id — poll check_image until the "
+                        "'Audio ready:' line. PROMPT RULE: SHORT and CONCRETE, ONE sound "
+                        "per call, in English — name the source and its character: "
+                        "'heavy rain on a wooden roof', 'giggling women, laughter'. Do "
+                        "NOT write a scene ('cute girls kissing and laughing in a cozy "
+                        "room') — a long descriptive prompt turns into a quiet "
+                        "background rumble. Several sounds in one clip = one call per "
+                        "sound, then mix_audio with a start time for each. Vocal sounds "
+                        "like kisses are unreliable; laughter works. Loudness is "
+                        "normalized; a rumble-like result is re-generated with a new "
+                        "seed automatically.",
             inputSchema={
                 "type": "object",
                 "properties": {

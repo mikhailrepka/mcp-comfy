@@ -700,6 +700,87 @@ class SfxTests(unittest.TestCase):
         self.assertEqual(job["status"], "done")
         self.assertTrue(job["path"].endswith(".flac"))
 
+    @staticmethod
+    def _tone(path, freq, dur=2.0, vol=0.3, silence=0.0):
+        src = "anullsrc=r=22050:cl=mono:d=%f" % silence if silence else None
+        if src:
+            cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", src, "-f", "lavfi",
+                   "-i", f"sine=frequency={freq}:duration={dur}", "-filter_complex",
+                   "[0:a][1:a]concat=n=2:v=0:a=1", path]
+        else:
+            cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                   f"sine=frequency={freq}:duration={dur}", "-filter_complex",
+                   f"volume={vol}", path]
+        subprocess.run(cmd, check=True)
+        return path
+
+    def test_rumble_detection(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        rumble = self._tone(os.path.join(d, "r.flac"), 40)
+        good = self._tone(os.path.join(d, "g.flac"), 1000, vol=0.2)
+        quiet = self._tone(os.path.join(d, "q.flac"), 1000, vol=0.0005)
+        silent = self._tone(os.path.join(d, "s.flac"), 1000, dur=0.01, silence=2.0)
+        self.assertTrue(vsrv._sfx_is_rumble(vsrv._sfx_features(rumble)))
+        self.assertFalse(vsrv._sfx_is_rumble(vsrv._sfx_features(good)))
+        self.assertTrue(vsrv._sfx_is_rumble(vsrv._sfx_features(quiet)))
+        self.assertTrue(vsrv._sfx_is_rumble(vsrv._sfx_features(silent)))
+        self.assertFalse(vsrv._sfx_is_rumble(None))
+
+    def test_normalize_brings_level_up(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = self._tone(os.path.join(d, "n.flac"), 880, vol=0.002)
+        before = vsrv._sfx_features(p)["rms_db"]
+        vsrv._sfx_normalize(p)
+        after = vsrv._sfx_features(p)["rms_db"]
+        self.assertGreater(after, before + 15, (before, after))
+        self.assertFalse(os.path.exists(p + ".norm.flac"))
+
+    def test_worker_rerolls_on_rumble(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        bad = self._tone(os.path.join(d, "SFX_a_00001.flac"), 35)
+        good = self._tone(os.path.join(d, "SFX_a_00002.flac"), 1200, vol=0.2)
+        paths = [bad, good]
+        submitted = []
+
+        def fake_submit(wf, patch):
+            submitted.append(patch["6"]["seed"])
+            return f"p{len(submitted)}"
+        with mock.patch.object(vsrv, "_submit", fake_submit), \
+             mock.patch.object(vsrv, "_wait_phase", lambda pid, j, dl: {}), \
+             mock.patch.object(vsrv, "_fetch_output_audio", lambda pid: paths.pop(0)):
+            vsrv.jobs["sfx_a"] = {"status": "queued", "phase": 1}
+            vsrv._run_sfx_job("x", 5, "sfx_a")
+        job = vsrv.jobs["sfx_a"]
+        self.assertEqual(job["status"], "done", job)
+        self.assertEqual(job["attempt"], 2)
+        self.assertEqual(len(submitted), 2)
+        self.assertNotEqual(submitted[0], submitted[1])
+        self.assertTrue(job["path"].endswith("00002.flac"))
+        self.assertFalse(os.path.exists(bad))      # отбракованный удалён
+        self.assertTrue(os.path.exists(good))
+
+    def test_worker_gives_up_with_warning(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        paths = [self._tone(os.path.join(d, f"SFX_b_{i:05d}.flac"), 35 + i) for i in range(5)]
+        names = list(paths)
+        with mock.patch.object(vsrv, "_submit", lambda wf, patch: f"p{len(paths)}"), \
+             mock.patch.object(vsrv, "_wait_phase", lambda pid, j, dl: {}), \
+             mock.patch.object(vsrv, "_fetch_output_audio", lambda pid: paths.pop(0)):
+            vsrv.jobs["sfx_b"] = {"status": "queued", "phase": 1}
+            vsrv._run_sfx_job("x", 5, "sfx_b")
+        job = vsrv.jobs["sfx_b"]
+        self.assertEqual(job["status"], "done", job)
+        self.assertIn("WARNING", job["note"])
+        self.assertEqual(job["attempt"], vsrv.SFX_ATTEMPTS)
+        text = vsrv._content_for_result(job)[0].text
+        self.assertIn("WARNING", text)
+        # из трёх прогнанных файлов остаётся только лучший
+        self.assertEqual(sum(os.path.exists(p) for p in names[:vsrv.SFX_ATTEMPTS]), 1)
+
 
 class TtsMusicTests(unittest.TestCase):
     """tts / generate_music: HTTP-контракт к audio_tools-сервису."""

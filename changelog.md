@@ -3,6 +3,26 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-13 (audio)
+
+### Changed
+
+- **`generate_sfx`: rejects rumble, re-rolls and normalizes loudness.** Investigation of a
+  user report ("kisses and giggles came out as wind"): the pipeline was fine, but Stable
+  Audio Open turns long scene-like prompts into a near-silent sub-bass rumble (energy
+  around 11 Hz, -60 dB) on 5 of 5 seeds, while a short concrete prompt
+  (`giggling women, laughter`) gave a loud, audible result on 4 of 4 seeds. Now the tool
+  measures the result (spectral centroid, level), re-generates with a new seed up to 3
+  times if it is a rumble/near-silence, and normalizes loudness (loudnorm -18 LUFS) of
+  the accepted take; if every attempt rumbles it returns the best take with a warning
+  that asks for a shorter prompt. Tool description and the system prompt in the README
+  carry the rule: short prompt, one sound per call, then `mix_audio` with start times.
+- **System prompt (README EN/RU): "plan first" rule for video with sound** — write a
+  timeline (time | visual | speech | sound) before rendering, speech first to learn
+  durations, per-scene clips only where the scene changes, then one `mix_audio` with all
+  start times and `add_audio`. Timestamps inside the video prompt are explicitly
+  discouraged (the video model does not follow them). 90 tests.
+
 ## 2026-12-13 (video)
 
 ### Changed
