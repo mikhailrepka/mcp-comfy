@@ -1286,6 +1286,34 @@ class ForeignCheckTests(unittest.TestCase):
             res = vsrv._foreign_check("vid_x")
         self.assertIn("Unknown job_id", res[0].text)
 
+    def test_foreign_photo_without_kind_is_not_video(self):
+        """Фото-задача с kind=None (чужой клиент) не должна отвечать
+        «Video ready: …png» — маршрутизация по расширению результата."""
+        with tempfile.TemporaryDirectory() as tmp:
+            png = os.path.join(tmp, "out.png")
+            with open(png, "wb") as fh:
+                fh.write(b"png")
+            with mock.patch.object(vsrv.jobstore, "poll", return_value={
+                    "status": "done", "path": png, "seed": 1, "kind": None}):
+                res = vsrv._foreign_check("job_x")
+        self.assertIn(f"Image ready: {png}", res[-1].text)
+        self.assertNotIn("Video ready", res[-1].text)
+
+    def test_foreign_3d_without_kind_is_not_video(self):
+        with mock.patch.object(vsrv.jobstore, "poll", return_value={
+                "status": "done", "path": "/tmp/m.glb", "kind": None}):
+            res = vsrv._foreign_check("job_x")
+        self.assertIn("3D preview: /tmp/m.glb", res[0].text)
+
+    def test_foreign_active_job_without_path_still_video_style(self):
+        # активная задача без пути: kind=None должен остаться в видео-ветке (фазы)
+        with mock.patch.object(vsrv.jobstore, "poll", return_value={
+                "status": "running", "kind": None, "progress": {"value": 1, "max": 2},
+                "phase": 1}):
+            res = vsrv._foreign_check("vid_x")
+        self.assertIn("Still rendering", res[0].text)
+        self.assertNotIn("Image ready", res[0].text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

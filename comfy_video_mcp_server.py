@@ -958,8 +958,14 @@ def _foreign_check(job_id, wait=20):
     status = rec.get("status")
     path = rec.get("path", "")
 
-    # --- не видео (фото/правки/3D): отвечаем в стиле фото-серверов ---
-    if kind not in _VIDEO_KINDS and not path.endswith((".mp4", ".flac", ".wav", ".m4a")):
+    # --- не видео/аудио (фото/правки/3D): отвечаем в стиле фото-серверов.
+    # Маршрутизируем по РАСШИРЕНИЮ результата, а не только по kind: у задач чужих
+    # клиентов kind может быть None (он входит в _VIDEO_KINDS ради активных задач
+    # без пути), и раньше такая фото-задача отвечала «Video ready: …png».
+    if not path.endswith((".mp4", ".flac", ".wav", ".m4a")) and (
+            kind not in _VIDEO_KINDS
+            or (kind is None and path.lower().endswith(
+                (".png", ".jpg", ".jpeg", ".webp", ".glb", ".stl", ".obj", ".ply")))):
         if status == "done":
             if os.path.isfile(path) and path.lower().endswith(
                     (".png", ".jpg", ".jpeg", ".webp")):
@@ -974,7 +980,9 @@ def _foreign_check(job_id, wait=20):
                                      mimeType=mime),
                         TextContent(type="text",
                                     text=f"Image ready: {path}{seed_note}")]
-            return [TextContent(type="text", text=f"Image ready: {path}")]
+            return [TextContent(type="text", text=f"3D preview: {path}"
+                                if path.lower().endswith((".glb", ".stl", ".obj", ".ply"))
+                                else f"Image ready: {path}")]
         if status == "error":
             return [TextContent(type="text", text=f"Task failed: {rec.get('error')}")]
         pr = rec.get("progress")
