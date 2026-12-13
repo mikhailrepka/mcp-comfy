@@ -170,7 +170,8 @@ class McpRegistrationTests(unittest.TestCase):
         tools = asyncio.run(vsrv.list_tools())
         self.assertEqual([t.name for t in tools],
                          ["generate_video", "concat_videos", "convert_video",
-                          "add_audio", "upscale_video", "mix_audio", "lip_sync",
+                          "extract_frame", "add_audio", "upscale_video", "mix_audio",
+                          "lip_sync",
                           "generate_sfx", "tts", "generate_music", "convert_audio",
                           "list_voices", "list_attachments", "create_voice",
                           "transcribe_audio",
@@ -1317,3 +1318,50 @@ class ForeignCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ExtractFrameTests(unittest.TestCase):
+    """extract_frame: кадр из готового видео (first/last/time) в OUTPUT_DIR."""
+
+    def _clip(self):
+        path = os.path.join(tempfile.mkdtemp(), "clip.mp4")
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+             "-i", "testsrc=duration=1:size=128x128:rate=8",
+             "-pix_fmt", "yuv420p", path], check=True)
+        return path
+
+    def test_last_frame_real_ffmpeg(self):
+        clip = self._clip()
+        self.addCleanup(shutil.rmtree, os.path.dirname(clip), True)
+        out_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out_dir, True)
+        with mock.patch.object(vsrv, "OUTPUT_DIR", out_dir):
+            res = asyncio.run(vsrv.call_tool("extract_frame", {"path": clip}))
+        out = os.path.join(out_dir, "frame_clip_last.png")
+        self.assertTrue(os.path.isfile(out))
+        self.assertIn(f"Image ready: {out}", res[-1].text)
+        self.assertEqual(res[0].type, "image")
+        self.assertGreater(os.path.getsize(out), 0)
+
+    def test_first_and_time_frames(self):
+        clip = self._clip()
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, os.path.dirname(clip), True)
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.object(vsrv, "OUTPUT_DIR", d):
+            asyncio.run(vsrv.call_tool("extract_frame", {"path": clip, "position": "first"}))
+            asyncio.run(vsrv.call_tool("extract_frame", {"path": clip, "time": 0.5, "format": "jpg"}))
+        self.assertTrue(os.path.isfile(os.path.join(d, "frame_clip_first.png")))
+        self.assertTrue(os.path.isfile(os.path.join(d, "frame_clip_500.jpg")))
+
+    def test_bad_args(self):
+        res = asyncio.run(vsrv.call_tool("extract_frame", {"path": "/no/x.mp4"}))
+        self.assertIn("File not found", res[0].text)
+        res = asyncio.run(vsrv.call_tool(
+            "extract_frame", {"path": self._clip(), "position": "middle"}))
+        self.assertIn("Bad position", res[0].text)
+
+    def test_tool_in_list(self):
+        names = asyncio.run(vsrv.list_tools())
+        self.assertIn("extract_frame", [t.name for t in names])

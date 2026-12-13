@@ -3,6 +3,17 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-14 (extract_frame)
+
+### Added
+
+- **comfy-video: `extract_frame(path, [position first|last], [time seconds], [format png|jpg])`.**
+  Saves a single frame of a finished video as an image in `~/comfy_images` (ffmpeg, instant,
+  no AI). Default is the LAST frame (decoded via `-sseof -1` with `-update 1`, so the file
+  ends up holding the true final frame); `time` takes an exact moment. The result is
+  returned inline (`ImageContent` + «Image ready:») and can be fed to `generate_video` /
+  `edit_image`. The chat-bot got the same tool (24 tools there now); its image-path pairing
+  now ignores a trailing `(…)` note after the path. 184 server tests, 139 bot tests.
 ## 2026-12-14 (foreign check photo routing)
 
 ### Fixed

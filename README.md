@@ -12,7 +12,7 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx``, `generate_music`, `convert_audio`, `list_voices`, `list_attachments`, `create_voice`,
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `extract_frame`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `list_voices`, `list_attachments`, `create_voice`,
 `transcribe_audio`, `extract_audio`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase, FLF2V), SeedVR2 AI upscale, LatentSync lip sync, TTS with voice cloning, MusicGen music, Stable Audio SFX, ffmpeg concat/convert — files in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
@@ -441,6 +441,9 @@ comfy-image-3d and comfy-video MCP servers:
   stream copy; parts must share resolution/fps — generate_video results do).
 - convert_video(path, [format mp4|webm], [quality], [max_width/max_height], [fps]) — local
   ffmpeg convert/resize (no AI); run it before concat if parts differ in size/fps.
+- extract_frame(path, [position first|last], [time seconds], [format png|jpg]) — save a
+  single frame of a finished video as an image (default: the last frame). Returned inline;
+  usable as a generate_video start image or edit_image source.
 - add_audio(video, audio, [start], [volume], [fade_out], [loop_audio]) — put an audio
   track on a finished video (ffmpeg, instant): trims to clip length, loops short tracks,
   delay/volume/fade-out supported. Video stream is not re-encoded.

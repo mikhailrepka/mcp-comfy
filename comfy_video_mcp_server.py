@@ -1065,6 +1065,29 @@ def _convert_video(path, fmt, quality, max_width, max_height, fps):
     return out, f"{os.path.getsize(out) // 1024}KB"
 
 
+def _extract_frame(path, position="last", time=None, fmt="png"):
+    """ffmpeg: вытащить кадр из видео. position 'first'|'last' или time (сек).
+    last: -sseof -0.5 (последняя секунда) + select последнего кадра. -> путь PNG/JPG."""
+    base = os.path.splitext(os.path.basename(path))[0]
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    stamp = f"{int(float(time) * 1000)}" if time is not None else position
+    out = os.path.join(OUTPUT_DIR, f"frame_{base}_{stamp}.{fmt}")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", path]
+    if time is not None:
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-ss", str(float(time)), "-i", path]
+        cmd += ["-frames:v", "1"]
+    elif position == "first":
+        cmd += ["-vf", "select=eq(n\\,0)", "-frames:v", "1"]
+    else:   # last: декодируем последнюю секунду, -update 1 перезаписывает файл
+        # каждым кадром — в файле остаётся САМЫЙ ПОСЛЕДНИЙ кадр видео
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-sseof", "-1", "-i", path,
+               "-update", "1"]
+    cmd += ["-q:v", "2"] if fmt == "jpg" else []
+    cmd.append(out)
+    subprocess.run(cmd, check=True)
+    return out
+
+
 def _add_audio(video, audio, start=0.0, volume=1.0, fade_out=0.0,
                loop_audio=False):
     """ffmpeg: положить аудио на видео (замена звуковой дорожки).
@@ -1331,6 +1354,42 @@ async def list_tools() -> list[Tool]:
                         "type": "integer",
                         "description": "Target playback fps (e.g. 24 to slow down an "
                                        "interpolated 32fps clip for extra duration).",
+                    },
+                },
+                "required": ["path"],
+            },
+        ),
+        Tool(
+            name="extract_frame",
+            description="Extract a single FRAME from a finished video and save it as an "
+                        "image (ffmpeg, instant, no AI). position: 'last' (default) or "
+                        "'first', or an exact time in seconds. Result: a PNG/JPG in "
+                        "~/comfy_images, returned inline — use it as the start image for "
+                        "generate_video/edit_image, or to show a moment of the video.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path of the source video file.",
+                    },
+                    "position": {
+                        "type": "string",
+                        "enum": ["first", "last"],
+                        "description": "Which frame to take when time is not given. "
+                                       "Default 'last'.",
+                        "default": "last",
+                    },
+                    "time": {
+                        "type": "number",
+                        "description": "Exact moment in seconds (overrides position). "
+                                       "E.g. 2.5.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["png", "jpg"],
+                        "description": "Output image format. Default png.",
+                        "default": "png",
                     },
                 },
                 "required": ["path"],
@@ -2216,6 +2275,36 @@ async def call_tool(name: str, arguments: dict) -> list:
             return [TextContent(type="text", text=f"{path}: {note}")]
         return [TextContent(type="text",
                 text=f"Video ready: {out} {_fmt_note(out)} (source: {path})")]
+
+    if name == "extract_frame":
+        path = arguments["path"]
+        if not os.path.isfile(path):
+            return [TextContent(type="text", text=f"File not found: {path}")]
+        position = arguments.get("position") or "last"
+        time_s = arguments.get("time")
+        fmt = arguments.get("format") or "png"
+        if time_s is not None:
+            try:
+                time_s = float(time_s)
+            except (TypeError, ValueError):
+                return [TextContent(type="text", text=f"Bad time: {time_s}")]
+        elif position not in ("first", "last"):
+            return [TextContent(type="text",
+                    text=f"Bad position: {position}. Use first|last or pass time.")]
+        if fmt not in ("png", "jpg"):
+            return [TextContent(type="text", text=f"Unsupported format: {fmt}")]
+        try:
+            out = await asyncio.to_thread(_extract_frame, path, position, time_s, fmt)
+        except subprocess.CalledProcessError as e:
+            return [TextContent(type="text", text=f"ffmpeg failed: {e}")]
+        with open(out, "rb") as fh:
+            data = fh.read()
+        # import base64 как _b64: в этом handler'е ниже есть локальный import base64
+        import base64 as _b64
+        return [ImageContent(type="image", data=_b64.b64encode(data).decode(),
+                             mimeType="image/jpeg" if fmt == "jpg" else "image/png"),
+                TextContent(type="text",
+                            text=f"Image ready: {out} (frame from: {path})")]
 
     if name == "lip_sync":
         video, audio = arguments["video"], arguments["audio"]
