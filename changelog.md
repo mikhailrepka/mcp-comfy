@@ -3,6 +3,20 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-13 (tts stress)
+
+### Fixed
+
+- **`tts`: apostrophe stress marks are converted to `+`.** The Russian F5 model expects the
+  stress mark as `+` right before the stressed vowel (`молок+о`); chat models tend to write
+  apostrophes (`молок'о`, `мол'око`). Measured on a stress-sensitive word: `з+амок` and
+  `зам+ок` come out clearly different (the mark really moves the stress), while `зам'ок`
+  behaves like "no mark", and on a longer line apostrophes produced "Мелана" and "булк"
+  instead of "Милана" and "булок" in a whisper transcript. `tts` now normalizes
+  vowel+apostrophe+vowel and apostrophe+vowel (Russian text only) to the `+` form before
+  synthesis; apostrophes that are not stress marks (don't, rock 'n' roll) are left alone.
+  Tool description and README carry the rule. 92 tests.
+
 ## 2026-12-13 (audio)
 
 ### Changed

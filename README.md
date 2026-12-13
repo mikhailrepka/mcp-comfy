@@ -542,6 +542,10 @@ and vocos mel as the official `F5TTS_v1_Base`, which is English-only and cannot 
 for Russian). A reference sample must come with its EXACT transcript (`ref_text`); the
 default voice is a fast speaker, so `speed` defaults to 0.9 (at 1.0 the last words may be
 cut off).
+**Word stress (Russian):** put `+` right before the stressed vowel — `молок+о`,
+`бул+ок`. The model was trained with this notation; apostrophes (`молок'о`) are NOT a
+stress mark for it and distort the words, so `tts` converts them to `+` automatically.
+Mark the words whose stress matters or may come out wrong; `ё` needs no mark.
 
 **Voice references** — `~/comfy_voices/{name}.wav` + `{name}.txt` (sample + exact
 transcript). `list_voices` lists them; `tts(voice=name)` uses both. `create_voice(name,
