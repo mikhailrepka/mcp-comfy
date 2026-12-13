@@ -6,7 +6,7 @@
       "control_after_generate": "fixed",
       "steps": 4,
       "cfg": 1,
-      "sampler_name": "dpmpp_sde",
+      "sampler_name": "euler",
       "scheduler": "simple",
       "start_at_step": 2,
       "end_at_step": 10000,

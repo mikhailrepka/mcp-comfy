@@ -3,6 +3,20 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-13 (video)
+
+### Changed
+
+- **Video workflows: sampler `dpmpp_sde` -> `euler`, high-noise LoRA strength 1.45 -> 1.0**
+  (both phases of the I2V and FLF2V workflows; the low-noise LoRA stays at 1.2). Fixes
+  strong brightness flicker in chain segments 2+ (videos longer than ~7.5 s). Measured
+  as mean deviation of frame luma from its sliding median, same seed and start frame,
+  720x1280 full 7.5 s segment: continuation 9.90 -> 1.27, first segment from a still
+  image 0.26 -> 0.32 (unchanged), motion not reduced. `dpmpp_sde` injects fresh noise
+  every step, which on a 2-step high-noise phase made the exposure oscillate; more
+  steps (8) made it worse. Takes effect on the next render — the workflow files are
+  read at every submission, no MCP restart needed.
+
 ## 2026-12-13
 
 ### Added

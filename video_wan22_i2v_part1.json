@@ -5,7 +5,7 @@
       "noise_seed": 0,
       "steps": 4,
       "cfg": 1,
-      "sampler_name": "dpmpp_sde",
+      "sampler_name": "euler",
       "scheduler": "simple",
       "start_at_step": 0,
       "end_at_step": 2,
@@ -83,7 +83,7 @@
       "lora_1": {
         "on": true,
         "lora": "Wan2.2-Lightning_I2V-A14B-4steps-lora_HIGH_fp16.safetensors",
-        "strength": 1.45
+        "strength": 1.0
       },
       "model": ["29", 0],
       "clip": ["81", 0]
