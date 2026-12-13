@@ -3,6 +3,17 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-14 (foreign check photo routing)
+
+### Fixed
+
+- **comfy-video `check_image` no longer answers «Video ready: …png» for photo jobs.** A
+  photo/3D job of ANOTHER client (kind unknown, `kind=None` in the shared jobstore) that
+  LM Studio routed to the video server fell through to the video branch — `None` is part
+  of `_VIDEO_KINDS` (for active jobs that have no path yet). The foreign check now routes
+  by the RESULT EXTENSION: a done `.png/.jpg/.webp` returns an inline image +
+  «Image ready:», a done 3D model returns «3D preview:», a job with no path yet still
+  reports video-style phased progress. 95 video-server tests (3 new).
 ## 2026-12-13 (tts stress)
 
 ### Fixed
