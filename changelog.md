@@ -3,6 +3,22 @@
 All notable changes to the comfy-mcp MCP servers (generation / edit / upscale)
 are documented here. The file is written in reverse chronological order.
 
+## 2026-12-13
+
+### Added
+
+- **`list_attachments`** (`comfy-video`, 17 tools): the model could not find audio
+  the user attached to the chat — `list_images` shows pictures only, and a live run
+  ended in "I only see images". LM Studio stores attachments in
+  `~/.lmstudio/user-files/<id> - <n>.<ext>` with the original name in a sidecar
+  `.metadata.json`; the tool lists the newest audio/video ones with original name,
+  path and duration.
+- **`create_voice` `path` is now optional** — without it the newest audio/video
+  attachment is used.
+- Live: voice `mike_r` built from the user's new 23.8 s sample (auto fragment 7.7 s of
+  continuous speech); two test lines rendered in 5.2 s / 6.0 s and transcribed back
+  verbatim. 86 tests.
+
 ## 2026-12-12 (voices follow-up)
 
 ### Fixed

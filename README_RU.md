@@ -11,7 +11,7 @@
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` только при env `COMFY_ENABLE_SAVE_IMAGES=1`) | редактирование по текстовой инструкции (Qwen-Image edit), удаление фона, конвертация формата/качества |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | нейро-апскейл SeedVR2 |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), локально GLB → STL/OBJ/PLY, ремонт до watertight для печати |
-| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `list_voices`, `create_voice`,
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `list_voices`, `list_attachments`, `create_voice`,
 `transcribe_audio`, `extract_audio`, `check_image` | генерация видео из картинки (Wan 2.2 I2V, двухфазный, FLF2V), SeedVR2 AI-апскейл, LatentSync липсинк, TTS с клонированием голоса, MusicGen музыка, Stable Audio SFX, ffmpeg-склейка/конвертация — файлы в `~/comfy_images` |
 
 Протокол: рендерящий инструмент ставит задачу в очередь ComfyUI и быстро
@@ -333,8 +333,10 @@ LM Studio. Любой MCP-клиент может их запустить: ук�
   generate_sfx(описание, seconds). Фоновая музыка -> generate_music(описание
   жанра, seconds).
   Голоса лежат в ~/comfy_voices: list_voices() показывает сохранённые, используй
-  tts(voice=<имя>, text). Пользователь скинул в чат образец голоса (m4a/wav/mp3 или
-  видео)? create_voice(name, path) — сам выберет чистый фрагмент 5-12 с и
+  tts(voice=<имя>, text). Пользователь приложил к чату аудио/видео? list_attachments()
+  покажет их (list_images показывает ТОЛЬКО картинки) — либо просто create_voice(name)
+  без path возьмет самое свежее. Образец голоса (m4a/wav/mp3
+  или видео)? create_voice(name, path) — сам выберет чистый фрагмент 5-12 с и
   транскрибирует его. Нужны слова из аудио/видео? transcribe_audio(path).
   Звук из видео отдельным файлом? extract_audio(path).
 - concat_videos(paths[2-6]) — склейка готовых видео подряд в один mp4 (мгновенный ffmpeg
@@ -445,10 +447,12 @@ vocos-спектр, что у официальной `F5TTS_v1_Base`, котор
 громкости, затем вырезанный кусок транскрибируется заново — транскрипт совпадает со
 звуком. `transcribe_audio(path, [language])` пишет `.txt` с таймкодами рядом с исходником;
 `extract_audio(path, [format], [quality])` вынимает звуковую дорожку из видео. Эти
-четыре инструмента работают локально и требуют `whisper-cli` на машине установки
+инструменты работают локально и требуют `whisper-cli` на машине установки
 (`brew install whisper-cpp`) и модель (по умолчанию
-`~/comfy_voices/models/ggml-large-v3-turbo.bin`); PC не нужен. Настройки:
-`COMFY_VOICES_DIR`, `COMFY_WHISPER_CLI`, `COMFY_WHISPER_MODEL`.
+`~/comfy_voices/models/ggml-large-v3-turbo.bin`); PC не нужен. Вложения чата (аудио/видео) попадают в `~/.lmstudio/user-files`; `list_attachments`
+показывает их с исходными именами, а `create_voice` без `path` берёт самое свежее.
+Настройки:
+`COMFY_VOICES_DIR`, `COMFY_WHISPER_CLI`, `COMFY_WHISPER_MODEL`, `COMFY_ATTACH_DIR`.
 `generate_sfx` — обычный воркфлоу
 ComfyUI (Stable Audio Open). `convert_audio` — локальный ffmpeg (m4a/wav/aac/mp3/flac).
 Музыка длиннее 30 с: цепочка — `generate_music(..., seconds<=30)`, затем

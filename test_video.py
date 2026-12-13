@@ -9,6 +9,7 @@ import asyncio
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -171,7 +172,8 @@ class McpRegistrationTests(unittest.TestCase):
                          ["generate_video", "concat_videos", "convert_video",
                           "add_audio", "upscale_video", "mix_audio", "lip_sync",
                           "generate_sfx", "tts", "generate_music", "convert_audio",
-                          "list_voices", "create_voice", "transcribe_audio",
+                          "list_voices", "list_attachments", "create_voice",
+                          "transcribe_audio",
                           "extract_audio", "check_image"])
 
 
@@ -1008,6 +1010,47 @@ class VoicesTests(unittest.TestCase):
         self.assertEqual(res["segments"], [{"start": 0.0, "end": 2.5, "text": "Привет."}])
         self.assertEqual(res["language"], "ru")
         self.assertEqual(vsrv._whisper_txt(res), "[00:00:00.000 --> 00:00:02.500] Привет.")
+
+    def test_list_attachments(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for i, (fn, orig) in enumerate((
+                ("1 - a.m4a", "голос.m4a"), ("2 - b.mp4", None), ("3 - c.jpg", None))):
+            with open(os.path.join(d, fn), "wb") as fh:
+                fh.write(b"x")
+            os.utime(os.path.join(d, fn), (1000 + i, 1000 + i))
+            if orig:
+                with open(os.path.join(d, fn + ".metadata.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"originalName": orig}, fh)
+        with mock.patch.object(vsrv, "ATTACH_DIR", d), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 3.5):
+            res = self._call("list_attachments", {"limit": 5})
+            self.assertEqual([a_["path"] for a_ in vsrv._list_attachments()],
+                             [os.path.join(d, "2 - b.mp4"), os.path.join(d, "1 - a.m4a")])
+            self.assertEqual(vsrv._list_attachments()[1]["name"], "голос.m4a")
+        text = res[0].text
+        self.assertIn("голос.m4a", text)
+        self.assertIn("3.5 s", text)
+        self.assertNotIn("jpg", text)
+        with mock.patch.object(vsrv, "ATTACH_DIR", os.path.join(d, "nope")):
+            self.assertIn("No audio/video attachments", self._call("list_attachments", {})[0].text)
+
+    def test_create_voice_default_path_is_newest_attachment(self):
+        cap = {}
+
+        def fake(name, src, *a):
+            cap["src"] = src
+            return {"name": "x", "wav": "/v/x.wav", "txt": "/v/x.txt",
+                    "duration": 7.0, "text": "текст", "language": "ru"}, None
+        with mock.patch.object(vsrv, "_create_voice", fake), \
+             mock.patch.object(vsrv, "_newest_attachment",
+                               lambda: {"path": "/att/new.m4a"}), \
+             mock.patch.object(vsrv, "_video_duration", lambda p: 7.0):
+            res = self._call("create_voice", {"name": "x"})
+        self.assertEqual(cap["src"], "/att/new.m4a")
+        self.assertIn("saved from new.m4a", res[0].text)
+        with mock.patch.object(vsrv, "_newest_attachment", lambda: None):
+            self.assertIn("No audio/video attachment", self._call("create_voice", {"name": "x"})[0].text)
 
     def test_extract_audio_no_file_and_bad_format(self):
         self.assertIn("not found", self._call("extract_audio", {"path": "/nope.mp4"})[0].text)

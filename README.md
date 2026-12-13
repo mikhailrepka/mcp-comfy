@@ -12,7 +12,7 @@ Five MCP servers for LM Studio (and any other MCP client) that work with a
 | `comfy-image-edit` | `edit_image`, `remove_background`, `check_image`, `list_images`, `convert_image` (+ `save_images` only with env `COMFY_ENABLE_SAVE_IMAGES=1`) | image editing by text instruction (Qwen-Image edit), background removal, format/quality conversion |
 | `comfy-image-upscale` | `upscale_image`, `check_image`, `list_images` | SeedVR2 neural upscaling |
 | `comfy-image-3d` | `generate_3d`, `convert_3d`, `repair_3d`, `check_image` | image-to-3D (Hunyuan3D), local GLB → STL/OBJ/PLY, watertight repair for printing |
-| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx`, `generate_music`, `convert_audio`, `list_voices`, `create_voice`,
+| `comfy-video` | `generate_video` (+`end_image` FLF2V), `concat_videos`, `convert_video`, `add_audio`, `upscale_video`, `mix_audio`, `lip_sync`, `tts`, `generate_sfx``, `generate_music`, `convert_audio`, `list_voices`, `list_attachments`, `create_voice`,
 `transcribe_audio`, `extract_audio`, `check_image` | image-to-video (Wan 2.2 I2V, two-phase, FLF2V), SeedVR2 AI upscale, LatentSync lip sync, TTS with voice cloning, MusicGen music, Stable Audio SFX, ffmpeg concat/convert — files in `~/comfy_images` |
 
 Protocol: a render tool queues the job in ComfyUI and returns quickly —
@@ -421,7 +421,9 @@ comfy-image-3d and comfy-video MCP servers:
   footsteps/rain/wind -> generate_sfx(description, seconds). Background music
   -> generate_music(genre description, seconds).
   Voices live in ~/comfy_voices: list_voices() shows the saved ones, use
-  tts(voice=<name>, text). User dropped a voice sample into the chat (m4a/wav/mp3
+  tts(voice=<name>, text). User attached an audio/video file to the chat?
+  list_attachments() shows those (list_images shows pictures ONLY) — or just
+  create_voice(name) without path to take the newest one. Voice sample (m4a/wav/mp3
   or a video)? create_voice(name, path) — it picks a clean 5-12 s fragment and
   transcribes it itself. Need the words from an audio/video? transcribe_audio(path).
   Sound from a video as a file? extract_audio(path).
@@ -538,10 +540,12 @@ automatic 5-12 s fragment (speech edges from `silencedetect`, no cuts inside wor
 no long pauses), loudness normalization, then the cut is transcribed again so the
 transcript matches the audio. `transcribe_audio(path, [language])` writes a timestamped
 `.txt` next to the source; `extract_audio(path, [format], [quality])` pulls the audio
-track out of a video. These four tools run locally and need `whisper-cli` on the install
+track out of a video. These tools run locally and need `whisper-cli` on the install
 box (`brew install whisper-cpp`) and a model (default
-`~/comfy_voices/models/ggml-large-v3-turbo.bin`); no PC needed. Settings: `COMFY_VOICES_DIR`,
-`COMFY_WHISPER_CLI`, `COMFY_WHISPER_MODEL`.
+`~/comfy_voices/models/ggml-large-v3-turbo.bin`); no PC needed. Chat attachments (audio/video) land in `~/.lmstudio/user-files`; `list_attachments`
+lists them with original names, and `create_voice` without `path` takes the newest.
+Settings: `COMFY_VOICES_DIR`,
+`COMFY_WHISPER_CLI`, `COMFY_WHISPER_MODEL`, `COMFY_ATTACH_DIR`.
 `generate_sfx` is a normal ComfyUI workflow (Stable Audio Open). `convert_audio`
 is local ffmpeg (m4a/wav/aac/mp3/flac). Music longer than 30 s: chain —
 `generate_music(..., seconds<=30)`, then `generate_music(continue_from=<result>)`

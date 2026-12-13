@@ -1527,13 +1527,35 @@ async def list_tools() -> list[Tool]:
             inputSchema={"type": "object", "properties": {}},
         ),
         Tool(
+            name="list_attachments",
+            description="List the newest AUDIO and VIDEO files the user attached "
+                        "to the chat (list_images shows pictures only — call this "
+                        "for a voice sample, sound or video). Newest first, with "
+                        "the original file name, path and duration. Pass the path "
+                        "to create_voice / transcribe_audio / extract_audio.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "description": "How many attachments to show. Default 10.",
+                        "default": 10,
+                    },
+                },
+            },
+        ),
+        Tool(
             name="create_voice",
             description="Create a reusable voice reference from an audio or video "
                         "file (m4a, wav, mp3, mp4...): converts it, picks a clean "
                         "5-12 s speech fragment (or the given start-end), saves "
                         "~/comfy_voices/{name}.wav and transcribes it into "
                         "{name}.txt with whisper. The source file is not modified. "
-                        "Use for a voice sample the user dropped into the chat.",
+                        "Use for a voice sample the user dropped into the chat: "
+                        "omit path to take the NEWEST audio/video attachment, or "
+                        "find it via list_attachments.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1543,7 +1565,8 @@ async def list_tools() -> list[Tool]:
                     },
                     "path": {
                         "type": "string",
-                        "description": "Absolute path of the audio/video file.",
+                        "description": "Absolute path of the audio/video file. "
+                                       "Default: newest chat attachment.",
                     },
                     "start": {
                         "type": "number",
@@ -1560,7 +1583,7 @@ async def list_tools() -> list[Tool]:
                         "default": False,
                     },
                 },
-                "required": ["name", "path"],
+                "required": ["name"],
             },
         ),
         Tool(
@@ -1656,6 +1679,12 @@ VOICES_DIR = os.path.expanduser(os.environ.get(
 WHISPER_CLI = os.environ.get("COMFY_WHISPER_CLI", "whisper-cli")
 WHISPER_MODEL = os.path.expanduser(os.environ.get(
     "COMFY_WHISPER_MODEL", "~/comfy_voices/models/ggml-large-v3-turbo.bin"))
+# Вложения чата LM Studio: ~/.lmstudio/user-files/<id> - <n>.<ext> + .metadata.json
+# с originalName. Модель пути к ним не знает — поэтому list_attachments.
+ATTACH_DIR = os.path.expanduser(os.environ.get(
+    "COMFY_ATTACH_DIR", "~/.lmstudio/user-files"))
+_MEDIA_EXTS = (".wav", ".m4a", ".mp3", ".aac", ".flac", ".ogg", ".opus", ".weba",
+               ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
 VOICE_MIN_SEC = 4.0        # короче — ненадёжный клон
 _VOICE_TARGET_SEC = 9.0    # идеальная длина образца
 _VOICE_LO_SEC, _VOICE_HI_SEC = 5.0, 12.0
@@ -1770,6 +1799,36 @@ def _trim_silence(path):
             os.remove(tmp)
         except OSError:
             pass
+
+
+def _list_attachments(limit=10):
+    """Последние аудио/видео вложения чата LM Studio, новые сверху:
+    [{path, name, ext, mtime, duration}]. name — исходное имя файла."""
+    try:
+        files = [os.path.join(ATTACH_DIR, f) for f in os.listdir(ATTACH_DIR)]
+    except OSError:
+        return []
+    files = [f for f in files if f.lower().endswith(_MEDIA_EXTS)
+             and os.path.isfile(f)]
+    files.sort(key=os.path.getmtime, reverse=True)
+    out = []
+    for path in files[:limit]:
+        name = os.path.basename(path)
+        try:
+            with open(path + ".metadata.json", encoding="utf-8") as fh:
+                name = json.load(fh).get("originalName") or name
+        except (OSError, ValueError):
+            pass
+        out.append({"path": path, "name": name,
+                    "ext": os.path.splitext(path)[1].lower().lstrip("."),
+                    "mtime": os.path.getmtime(path),
+                    "duration": _video_duration(path)})
+    return out
+
+
+def _newest_attachment():
+    hit = _list_attachments(limit=1)
+    return hit[0] if hit else None
 
 
 def _has_words(text):
@@ -2125,10 +2184,33 @@ async def call_tool(name: str, arguments: dict) -> list:
             lines.append(f"- {v['name']}{d}: {v['wav']} — \"{text[:100]}\"")
         return [TextContent(type="text", text="\n".join(lines))]
 
+    if name == "list_attachments":
+        limit = max(1, min(30, int(arguments.get("limit", 10))))
+        atts = await asyncio.to_thread(_list_attachments, limit)
+        if not atts:
+            return [TextContent(type="text",
+                    text="No audio/video attachments found. Ask the user to attach "
+                         "the file again or give a path.")]
+        import time as _t
+        lines = [f"Newest audio/video attachments ({len(atts)}), newest first:"]
+        for a_ in atts:
+            d = f", {a_['duration']:.1f} s" if a_["duration"] else ""
+            when = _t.strftime("%Y-%m-%d %H:%M", _t.localtime(a_["mtime"]))
+            lines.append(f"- {a_['name']}{d} ({when}): {a_['path']}")
+        return [TextContent(type="text", text="\n".join(lines))]
+
     if name == "create_voice":
+        src = arguments.get("path")
+        if not src:
+            newest = await asyncio.to_thread(_newest_attachment)
+            if not newest:
+                return [TextContent(type="text",
+                        text="No audio/video attachment found in the chat. "
+                             "Ask the user to attach the file or pass path.")]
+            src = newest["path"]
         try:
             info, err = await asyncio.to_thread(
-                _create_voice, arguments["name"], arguments["path"],
+                _create_voice, arguments["name"], src,
                 arguments.get("start"), arguments.get("end"),
                 bool(arguments.get("overwrite", False)))
         except subprocess.CalledProcessError as e:
@@ -2136,7 +2218,8 @@ async def call_tool(name: str, arguments: dict) -> list:
         if err:
             return [TextContent(type="text", text=err)]
         return [TextContent(type="text",
-                text=f"Voice '{info['name']}' saved: {info['wav']} "
+                text=f"Voice '{info['name']}' saved from "
+                     f"{os.path.basename(src)}: {info['wav']} "
                      f"({info['duration']:.1f} s) + {info['txt']}\n"
                      f"Transcript: \"{info['text']}\"\n"
                      f"Use it as tts(voice=\"{info['name']}\", text=...).")]
