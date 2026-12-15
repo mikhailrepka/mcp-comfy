@@ -859,6 +859,11 @@ def _run_music_chain_job(prompt, total_seconds, job_id, continue_from=None):
     каждый ответ уже сшит с предыдущим куском. Итог подрезается до total."""
     try:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
+        # реестр — СРАЗУ, до первого рендера: если процесс умрёт в первые 1-2 мин
+        # (LM Studio убивает «простаивающие» серверы), check_image хоть ответит
+        # «задача потеряна», а не «Unknown job_id»
+        jobstore.put(job_id, {"status": "queued", "kind": "music_chain",
+                              "prompt": prompt, "part": 0})
         cur = os.path.join(OUTPUT_DIR, f"music_{job_id}_p1.wav")
         if continue_from:
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i",
@@ -1010,6 +1015,14 @@ def _foreign_check(job_id, wait=20):
         if phase in _PHASE_DESC:
             prog += f" — {_PHASE_DESC[phase]} (phase {phase}/2)"
         prog += "."
+    # music_chain живёт в памяти процесса: если задача неизвестна локально (мы
+    # после рестарта), а в реестре она давно не обновлялась — процесс умер вместе
+    # с цепочкой, честно сообщаем о потере вместо вечного «Still rendering»
+    if kind == "music_chain" and "prompt_id" not in rec and status == "queued" \
+            and time.time() - rec.get("updated", 0) > 600:
+        return [TextContent(type="text",
+                text=f"Task lost: the server was restarted during the music chain "
+                     f"(job_id={job_id}). Start the task again.")]
     return [TextContent(type="text",
             text=f"Still rendering (job_id={job_id}).{prog} Call check_image again.")]
 
